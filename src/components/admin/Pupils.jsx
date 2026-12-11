@@ -1,5 +1,5 @@
 // src/components/admin/Pupils.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../common/Layout';
 import AddPupilModal from '../modals/AddPupilModal';
@@ -9,13 +9,18 @@ import {
   FiX, FiSearch, FiUsers, FiDownload, FiFileText, FiFile,
   FiArrowRight, FiAward, FiUserPlus, FiInfo, FiEdit2, FiTrash2,
   FiAlertTriangle, FiFilter, FiBookOpen, FiArrowDown, FiEye,
-  FiBarChart2, FiBriefcase, FiTarget, FiRefreshCw, FiStar, FiActivity
+  FiBarChart2, FiBriefcase, FiTarget, FiRefreshCw, FiStar, FiActivity, FiWifiOff, FiAlertCircle
 } from 'react-icons/fi';
 import {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
   WidthType, AlignmentType, BorderStyle, ImageRun, VerticalAlign,
 } from 'docx';
 import { saveAs } from 'file-saver';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+// Shared hook: only its network info (slow 2G check) is used here; the
+// local useDeviceDetection below still drives the layout.
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
 
 // ===== Device detection =====
 const useDeviceDetection = () => {
@@ -448,10 +453,122 @@ const buildPupilPayload = (formData) => {
   return payload;
 };
 
+/* ============================================================
+   Cache settings (same React Query approach as the teacher and bursar pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+const DEFAULT_SCHOOL_INFO = { classes: [], name: '', motto: '', phone: '', email: '' };
+const DEFAULT_CAREER_META = { avgScore: 0, skillsUsed: [] };
+
+// Admin cache entries are keyed by the signed-in user, so one account never
+// sees another account's saved data on a shared computer.
+// 'school-settings' and 'pupils' are shared with Modify Results; student
+// changes here also mark the admin dashboard as out of date.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+// On very slow (2G) connections: load once, then refetch only on Refresh
+// or after a change, instead of on every visit / window focus.
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+const oldest = (...stamps) => {
+  const s = stamps.filter(Boolean);
+  return s.length ? Math.min(...s) : 0;
+};
+
+// Printed on a class list built from saved (not live) records
+const savedDataNote = (savedAt) => `Prepared offline from records saved ${fmtSavedAt(savedAt)}`;
+
+const classRank = (name) => (CLASS_ORDER.indexOf(name) !== -1 ? CLASS_ORDER.indexOf(name) : 999);
+const sortByClassOrder = (classes) => [...classes].sort((a, b) => classRank(a) - classRank(b));
+
+/* ============================================================
+   Fetchers — throw on failure, so React Query keeps the last good copy
+   ============================================================ */
+const fetchSchoolSettings = async () => {
+  const res = await api.get('/school/settings');
+  if (!(res.data?.success && res.data?.data)) throw new Error(res.data?.message || 'Failed to load school settings');
+  return res.data.data;
+};
+
+const fetchPupils = async () => {
+  const res = await api.get('/pupils');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load students');
+  return res.data.data || [];
+};
+
+const fetchPupilResults = async (pupilId) => {
+  const res = await api.get(`/results/pupil/${pupilId}`);
+  return res.data?.success ? (res.data.data || []) : [];
+};
+
+// Skills were optional for career insights before (a failure meant "no talents");
+// a lost connection now keeps any saved copy instead.
+const fetchPupilSkills = async (pupilId) => {
+  try {
+    const res = await api.get(`/skills/pupil/${pupilId}`);
+    return res.data?.success ? (res.data.data || []) : [];
+  } catch (e) {
+    if (isTransient(e)) throw e;
+    return [];
+  }
+};
+
+/* ---------- Small status UI ---------- */
+const SavedDataNotice = ({ offline, savedAt }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-2 text-sm flex items-center gap-2 mb-4">
+    <FiWifiOff className="w-4 h-4 flex-shrink-0" />
+    <span>
+      {`${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. The latest changes may not be included.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, what, onRetry }) => (
+  <div className="text-center py-16">
+    {offline
+      ? <FiWifiOff className="w-14 h-14 mx-auto text-amber-500 mb-3" />
+      : <FiAlertCircle className="w-14 h-14 mx-auto text-red-500 mb-3" />}
+    <h3 className="font-bold text-gray-800 mb-1">{offline ? "You're offline" : `Could not load ${what}`}</h3>
+    <p className="text-sm text-gray-500 mb-4">
+      {offline
+        ? `There is no saved copy of the ${what} yet. Connect to the internet, then try again.`
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+      Try again
+    </button>
+  </div>
+);
+
+const NotLoadedYet = ({ offline, what }) => (
+  <div className="text-center py-12 bg-amber-50 rounded-lg">
+    <FiWifiOff className="w-12 h-12 text-amber-400 mx-auto mb-3" />
+    <p className="text-amber-800 text-sm">
+      {`${offline ? "You're offline" : "Couldn't reach the server"} and this learner's ${what} haven't been loaded on this device yet.`}
+    </p>
+  </div>
+);
+
 // ============================================================
 // ✅ RESULTS MODAL
 // ============================================================
-const ResultsModal = ({ viewingPupilResults, pupilResults, loadingResults, onClose }) => {
+const ResultsModal = ({ viewingPupilResults, pupilResults, loadingResults, unavailable = false, offline = false, onClose }) => {
   if (!viewingPupilResults) return null;
 
   const subjectMap = {};
@@ -509,6 +626,8 @@ const ResultsModal = ({ viewingPupilResults, pupilResults, loadingResults, onClo
             <div className="flex justify-center py-12">
               <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-green-600"></div>
             </div>
+          ) : unavailable ? (
+            <NotLoadedYet offline={offline} what="results" />
           ) : rows.length === 0 ? (
             <div className="text-center py-12 bg-gray-50 rounded-lg">
               <FiBookOpen className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -626,7 +745,7 @@ const ResultsModal = ({ viewingPupilResults, pupilResults, loadingResults, onClo
 };
 
 // ---------- Career Insights Modal ----------
-const CareerInsightsModal = ({ viewingCareerPupil, careerInsights, careerAnalysisMeta, loadingCareers, onClose }) => {
+const CareerInsightsModal = ({ viewingCareerPupil, careerInsights, careerAnalysisMeta, loadingCareers, unavailable = false, offline = false, onClose }) => {
   if (!viewingCareerPupil) return null;
   const medals = ['🥇', '🥈', '🥉'];
 
@@ -655,6 +774,8 @@ const CareerInsightsModal = ({ viewingCareerPupil, careerInsights, careerAnalysi
               <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600"></div>
               <p className="mt-3 text-sm text-gray-600">Analysing results & talents...</p>
             </div>
+          ) : unavailable ? (
+            <NotLoadedYet offline={offline} what="results" />
           ) : careerInsights.length === 0 ? (
             <div className="text-center py-12 bg-gray-50 rounded-lg">
               <FiBriefcase className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -979,7 +1100,48 @@ const Pupils = () => {
   const deviceInfo = useDeviceDetection();
   const responsiveGrid = useResponsiveGrid(deviceInfo);
 
-  const [pupils, setPupils] = useState([]);
+  /* ---------- Cached data (replaces loadData) ---------- */
+  const queryClient = useQueryClient();
+  const scope = useCacheScope();
+
+  /* ---------- Slow-network gate ---------- */
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+
+  const settingsQuery = useQuery({
+    queryKey: adminKey(scope, 'school-settings'),
+    queryFn: fetchSchoolSettings,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const pupilsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupils'),
+    queryFn: fetchPupils,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+
+  const pupils = pupilsQuery.data ?? EMPTY_LIST;
+  const settings = settingsQuery.data;
+  const schoolInfo = useMemo(() => (settings ? {
+    ...settings,
+    name: settings.schoolName || settings.name || '',
+    email: settings.schoolEmail || settings.email || '',
+    phone: settings.phoneNumber || settings.phone || '',
+    schoolLogo: settings.schoolLogo || settings.logo || '',
+  } : DEFAULT_SCHOOL_INFO), [settings]);
+  const classOrder = useMemo(() => (settings
+    ? sortByClassOrder((settings.classes || []).filter(c => c.isActive !== false).map(c => c.name))
+    : EMPTY_LIST), [settings]);
+  const highestClass = classOrder.length > 0 ? classOrder[classOrder.length - 1] : '';
+
+  const loading = settingsQuery.isLoading || pupilsQuery.isLoading;
+  const refreshing = settingsQuery.isFetching || pupilsQuery.isFetching;
+  const offline = settingsQuery.isPaused || pupilsQuery.isPaused || isOffline();
+  const showSavedNotice = pupilsQuery.data !== undefined &&
+    [settingsQuery, pupilsQuery].some((q) => q.isError || q.isPaused);
+  const savedAt = oldest(settingsQuery.dataUpdatedAt, pupilsQuery.dataUpdatedAt);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingPupil, setEditingPupil] = useState(null);
@@ -987,26 +1149,62 @@ const Pupils = () => {
   const [selectedClass, setSelectedClass] = useState('all');
   const [selectedStream, setSelectedStream] = useState('');
   const [availableStreams, setAvailableStreams] = useState([]);
-  const [schoolInfo, setSchoolInfo] = useState({ classes: [], name: '', motto: '', phone: '', email: '' });
+
   const [sortBy, setSortBy] = useState('name');
   const [sortOrder, setSortOrder] = useState('asc');
-  const [loading, setLoading] = useState(true);
-  const [highestClass, setHighestClass] = useState('');
-  const [classOrder, setClassOrder] = useState([]);
+
 
   const [showDemoteModal, setShowDemoteModal] = useState(false);
   const [demoteData, setDemoteData] = useState(null);
 
   const [showResultsModal, setShowResultsModal] = useState(false);
   const [viewingPupilResults, setViewingPupilResults] = useState(null);
-  const [pupilResults, setPupilResults] = useState([]);
-  const [loadingResults, setLoadingResults] = useState(false);
+  // Results pop-up: cached per student, so re-opening is instant and works offline
+  const resultsPupilId = showResultsModal ? viewingPupilResults?._id : null;
+  const pupilResultsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupil-results', resultsPupilId),
+    queryFn: () => fetchPupilResults(resultsPupilId),
+    ...cacheOptions(slowNet),
+    enabled: !!resultsPupilId,
+    retry: 1,
+  });
+  const pupilResults = pupilResultsQuery.data ?? EMPTY_LIST;
+  const loadingResults = pupilResultsQuery.isLoading;
+  const pupilResultsUnavailable = !!resultsPupilId && pupilResultsQuery.data === undefined &&
+    (pupilResultsQuery.isError || pupilResultsQuery.isPaused);
 
   const [showCareerModal, setShowCareerModal] = useState(false);
   const [viewingCareerPupil, setViewingCareerPupil] = useState(null);
-  const [careerInsights, setCareerInsights] = useState([]);
-  const [careerAnalysisMeta, setCareerAnalysisMeta] = useState({ avgScore: 0, skillsUsed: [] });
-  const [loadingCareers, setLoadingCareers] = useState(false);
+  // Career pop-up: the student's results (shared with the Results pop-up) and
+  // skills are cached; the analysis is worked out from them, as before.
+  const careerPupilId = showCareerModal ? viewingCareerPupil?._id : null;
+  const careerResultsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupil-results', careerPupilId),
+    queryFn: () => fetchPupilResults(careerPupilId),
+    ...cacheOptions(slowNet),
+    enabled: !!careerPupilId,
+    retry: 1,
+  });
+  const careerSkillsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupil-skills', careerPupilId),
+    queryFn: () => fetchPupilSkills(careerPupilId),
+    ...cacheOptions(slowNet),
+    enabled: !!careerPupilId,
+    retry: 1,
+  });
+  const careerAnalysis = useMemo(
+    () => (careerResultsQuery.data
+      ? analyzeCareer(careerResultsQuery.data, { skills: careerSkillsQuery.data || [] })
+      : null),
+    [careerResultsQuery.data, careerSkillsQuery.data]
+  );
+  const careerInsights = careerAnalysis?.insights ?? EMPTY_LIST;
+  const careerAnalysisMeta = careerAnalysis
+    ? { avgScore: careerAnalysis.avgScore, skillsUsed: careerAnalysis.skillsUsed }
+    : DEFAULT_CAREER_META;
+  const loadingCareers = careerResultsQuery.isLoading || careerSkillsQuery.isLoading;
+  const careerUnavailable = !!careerPupilId && careerResultsQuery.data === undefined &&
+    (careerResultsQuery.isError || careerResultsQuery.isPaused);
 
   const [showStudentActionModal, setShowStudentActionModal] = useState(false);
   const [studentActionData, setStudentActionData] = useState(null);
@@ -1071,9 +1269,7 @@ const Pupils = () => {
     } catch (e) {}
   }, []);
 
-  useEffect(() => {
-    loadData();
-  }, []);
+
 
   useEffect(() => {
     if (selectedClass && selectedClass !== 'all') {
@@ -1097,83 +1293,44 @@ const Pupils = () => {
     }
   }, [downloadClass, pupils]);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const schoolRes = await api.get('/school/settings');
-      if (schoolRes.data?.success && schoolRes.data?.data) {
-        const school = schoolRes.data.data;
-        setSchoolInfo({
-          ...school,
-          name: school.schoolName || school.name || '',
-          email: school.schoolEmail || school.email || '',
-          phone: school.phoneNumber || school.phone || '',
-          schoolLogo: school.schoolLogo || school.logo || '',
-        });
-        const classes = school.classes || [];
-        const active = classes.filter(c => c.isActive !== false).map(c => c.name);
-        const sorted = sortClassesByOrder(active);
-        setClassOrder(sorted);
-        if (sorted.length > 0) setHighestClass(sorted[sorted.length - 1]);
-      }
+  // After a change: refetch the student list here and mark the dashboard
+  // (counts, recent students) and Modify Results (same list) as out of date.
+  const refreshPupilData = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'pupils') }),
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'dashboard') }),
+    // Transfers / graduations show up on the Transferred & Alumni page
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'transferred') }),
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'alumni') }),
+  ]);
 
-      const pupilsRes = await api.get('/pupils');
-      if (pupilsRes.data.success) setPupils(pupilsRes.data.data || []);
-    } catch (error) {
-      console.error('Error loading data:', error);
-      toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
-    }
+  const handleRefresh = async () => {
+    if (isOffline()) return toast.error("You're offline — showing saved data");
+    const results = await Promise.all([settingsQuery.refetch(), pupilsQuery.refetch()]);
+    if (results.some((r) => r.isError)) toast.error('Could not refresh — showing last saved data');
+    else toast.success('Refreshed');
   };
 
-  const generateCareerInsights = async (pupil) => {
-    setLoadingCareers(true);
-    try {
-      const resultsRes = await api.get(`/results/pupil/${pupil._id}`);
-      const results = resultsRes.data?.success ? (resultsRes.data.data || []) : [];
-
-      let skills = [];
-      try {
-        const skRes = await api.get(`/skills/pupil/${pupil._id}`);
-        if (skRes.data?.success) skills = skRes.data.data || [];
-      } catch (e) {}
-
-      const analysis = analyzeCareer(results, { skills });
-
-      setCareerInsights(analysis.insights);
-      setCareerAnalysisMeta({ avgScore: analysis.avgScore, skillsUsed: analysis.skillsUsed });
-    } catch (err) {
-      console.error(err);
-      setCareerInsights([]);
-    } finally {
-      setLoadingCareers(false);
-    }
+  const handleRetry = () => {
+    settingsQuery.refetch();
+    pupilsQuery.refetch();
   };
 
-  const handleViewCareerInsights = async (pupil) => {
+  // Changes can't be saved offline: say so instead of failing with a vague error
+  const blockedOffline = (what) => {
+    if (!isOffline()) return false;
+    toast.error(`You're offline — ${what}. Reconnect and try again.`);
+    return true;
+  };
+
+  // Career insights and results load through the cached queries above
+  const handleViewCareerInsights = (pupil) => {
     setViewingCareerPupil(pupil);
     setShowCareerModal(true);
-    setCareerInsights([]);
-    await generateCareerInsights(pupil);
-  };
-
-  const fetchPupilResults = async (pupilId) => {
-    setLoadingResults(true);
-    try {
-      const res = await api.get(`/results/pupil/${pupilId}`);
-      setPupilResults(res.data?.success ? (res.data.data || []) : []);
-    } catch (err) {
-      setPupilResults([]);
-    } finally {
-      setLoadingResults(false);
-    }
   };
 
   const handleViewResults = (pupil) => {
     setViewingPupilResults(pupil);
     setShowResultsModal(true);
-    fetchPupilResults(pupil._id);
   };
 
   const handleEditStudent = (pupil) => { setEditingPupil(pupil); setIsEditModalOpen(true); };
@@ -1182,12 +1339,13 @@ const Pupils = () => {
     try {
       if (!data.name?.trim()) return toast.error('Name required');
       if (!data.admNo?.trim()) return toast.error('Adm required');
+      if (blockedOffline('changes NOT saved')) return;
 
       const payload = buildPupilPayload(data);
       const res = await api.put(`/pupils/${editingPupil._id}`, payload);
       if (res.data.success) {
         toast.success('Student updated');
-        loadData();
+        refreshPupilData();
         setIsEditModalOpen(false);
         setEditingPupil(null);
       } else toast.error(res.data.message || 'Failed');
@@ -1200,6 +1358,7 @@ const Pupils = () => {
     try {
       if (!pupilData.name?.trim()) throw new Error('Name is required');
       if (!pupilData.admNo?.trim()) throw new Error('Admission Number is required');
+      if (isOffline()) throw new Error("You're offline — student NOT added. Your entries are kept; try again when you're back online.");
 
       const payload = buildPupilPayload(pupilData);
       const res = await api.post('/pupils', payload);
@@ -1207,7 +1366,7 @@ const Pupils = () => {
       if (res.data.success) {
         toast.success('Student added successfully');
         clearRetainedData();
-        loadData();
+        refreshPupilData();
         setIsModalOpen(false);
       }
     } catch (err) {
@@ -1223,9 +1382,10 @@ const Pupils = () => {
 
   const handleDeleteStudent = async (id) => {
     if (!window.confirm('Delete this student? Cannot be undone.')) return;
+    if (blockedOffline('student NOT deleted')) return;
     try {
       const res = await api.delete(`/pupils/${id}`);
-      if (res.data.success) { toast.success('Deleted'); loadData(); }
+      if (res.data.success) { toast.success('Deleted'); refreshPupilData(); }
     } catch (err) { toast.error('Failed to delete'); }
   };
 
@@ -1250,13 +1410,14 @@ const Pupils = () => {
 
   const confirmDemote = async () => {
     if (!demoteData) return;
+    if (blockedOffline('student NOT demoted')) return;
     try {
       const res = await api.put(`/pupils/${demoteData.student._id}`, { class: demoteData.previousClass });
       if (res.data.success) {
         toast.success(`Demoted to ${demoteData.previousClass}`);
         setShowDemoteModal(false);
         setDemoteData(null);
-        loadData();
+        refreshPupilData();
       }
     } catch (err) { toast.error('Failed to demote'); }
   };
@@ -1293,17 +1454,18 @@ const Pupils = () => {
 
   const confirmPromotion = async () => {
     if (!promoteClassData || selectedStudents.length === 0) return toast.error('Select students');
+    if (blockedOffline('nothing promoted')) return;
     try {
       if (promoteAction === 'graduate') {
         const res = await api.post('/pupils/graduate', { pupilIds: selectedStudents });
-        if (res.data.success) { toast.success(res.data.message); loadData(); }
+        if (res.data.success) { toast.success(res.data.message); refreshPupilData(); }
       } else {
         const res = await api.post('/pupils/promote', {
           pupilIds: selectedStudents,
           currentClass: promoteClassData.className,
           nextClass: promoteClassData.nextClass
         });
-        if (res.data.success) { toast.success(res.data.message); loadData(); }
+        if (res.data.success) { toast.success(res.data.message); refreshPupilData(); }
       }
     } catch (err) { toast.error('Promotion failed'); }
     setShowPromoteModal(false);
@@ -1328,6 +1490,7 @@ const Pupils = () => {
 
   const confirmStudentAction = async () => {
     if (!studentActionData) return;
+    if (blockedOffline('nothing changed')) return;
     const { student } = studentActionData;
     try {
       if (studentActionType === 'graduate') {
@@ -1338,7 +1501,7 @@ const Pupils = () => {
           setStudentActionData(null);
           setShowStudentDetail(false);
           setViewingStudent(null);
-          loadData();
+          refreshPupilData();
         }
       } else {
         const res = await api.post('/pupils/promote', {
@@ -1352,7 +1515,7 @@ const Pupils = () => {
           setStudentActionData(null);
           setShowStudentDetail(false);
           setViewingStudent(null);
-          loadData();
+          refreshPupilData();
         }
       }
     } catch (err) { toast.error('Failed'); }
@@ -1366,11 +1529,12 @@ const Pupils = () => {
 
   const handleTransferSubmit = async () => {
     if (!transferData.reason) return toast.error('Select reason');
+    if (blockedOffline('student NOT transferred')) return;
     try {
       const res = await api.post(`/pupils/${selectedPupil._id}/transfer`, transferData);
       if (res.data.success) {
         toast.success('Transferred');
-        loadData();
+        refreshPupilData();
         setShowTransferModal(false);
         setSelectedPupil(null);
       }
@@ -1426,6 +1590,7 @@ const Pupils = () => {
 
   const handleDownloadSubmit = async () => {
     if (!downloadClass) return toast.error('Select class');
+    const savedNote = showSavedNotice ? savedDataNote(savedAt) : '';
     let students = downloadClass === 'all' ? pupils : pupils.filter(p => p.class === downloadClass);
 
     const hasStreamFilter =
@@ -1468,6 +1633,7 @@ const Pupils = () => {
         `"${schoolInfo.address || ''} | Tel: ${schoolInfo.phone || schoolInfo.phoneNumber || ''}"`,
         `"${titleText}"`,
         `"Generated: ${new Date().toLocaleString()}"`,
+        ...(savedNote ? [`"${savedNote}"`] : []),
         '',
         headers.join(','),
         ...data.map(r => headers.map(h => `"${r[h] || ''}"`).join(','))
@@ -1505,6 +1671,13 @@ const Pupils = () => {
             })],
           }),
         );
+        if (savedNote) {
+          children.push(new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { after: 200 },
+            children: [new TextRun({ text: savedNote, italics: true, size: 16, color: 'B45309' })],
+          }));
+        }
 
         const headers = ['#', 'ADM', 'NAME', 'GEN'];
         if (showStrCol) headers.push('STR');
@@ -1565,7 +1738,7 @@ const Pupils = () => {
         return;
       }
     }
-    toast.success(`Downloaded ${students.length} students`);
+    toast.success(`Downloaded ${students.length} students${savedNote ? ' (from saved data)' : ''}`);
     setShowDownloadModal(false);
     setDownloadClass('');
     setDownloadStream('');
@@ -1581,6 +1754,15 @@ const Pupils = () => {
     );
   }
 
+  // Error screen only when nothing is cached. With a saved copy we render it.
+  if (pupilsQuery.data === undefined) {
+    return (
+      <Layout title="All Students" subtitle="Manage students">
+        <LoadProblem offline={offline} what="students" onRetry={handleRetry} />
+      </Layout>
+    );
+  }
+
   return (
     <Layout title="All Students" subtitle="Manage students">
       <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
@@ -1588,11 +1770,20 @@ const Pupils = () => {
           className="bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2 px-4 py-2 text-sm">
           <FiDownload className="w-4 h-4" /> Download Lists
         </button>
-        <button onClick={() => setIsModalOpen(true)}
-          className="btn-primary flex items-center gap-2 px-4 py-2 text-sm">
-          <FiUsers className="w-4 h-4" /> Add Student
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={handleRefresh} disabled={refreshing}
+            className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50">
+            <FiRefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <button onClick={() => setIsModalOpen(true)}
+            className="btn-primary flex items-center gap-2 px-4 py-2 text-sm">
+            <FiUsers className="w-4 h-4" /> Add Student
+          </button>
+        </div>
       </div>
+
+      {/* Offline / server unreachable: we are showing the saved list */}
+      {showSavedNotice && <SavedDataNotice offline={offline} savedAt={savedAt} />}
 
       <div className="bg-white rounded-xl shadow-md p-4 mb-4">
         <div className="flex flex-col md:flex-row gap-3">
@@ -1746,8 +1937,8 @@ const Pupils = () => {
 
       {showResultsModal && (
         <ResultsModal viewingPupilResults={viewingPupilResults} pupilResults={pupilResults}
-          loadingResults={loadingResults}
-          onClose={() => { setShowResultsModal(false); setViewingPupilResults(null); setPupilResults([]); }} />
+          loadingResults={loadingResults} unavailable={pupilResultsUnavailable} offline={offline}
+          onClose={() => { setShowResultsModal(false); setViewingPupilResults(null); }} />
       )}
 
       {showStudentActionModal && (
@@ -1760,8 +1951,8 @@ const Pupils = () => {
       {showCareerModal && (
         <CareerInsightsModal viewingCareerPupil={viewingCareerPupil}
           careerInsights={careerInsights} careerAnalysisMeta={careerAnalysisMeta}
-          loadingCareers={loadingCareers}
-          onClose={() => { setShowCareerModal(false); setViewingCareerPupil(null); setCareerInsights([]); }} />
+          loadingCareers={loadingCareers} unavailable={careerUnavailable} offline={offline}
+          onClose={() => { setShowCareerModal(false); setViewingCareerPupil(null); }} />
       )}
     </Layout>
   );

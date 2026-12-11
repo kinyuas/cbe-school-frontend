@@ -1,8 +1,49 @@
 // src/components/admin/ReportCard.jsx
-import React, { useRef, useState, useEffect } from 'react';
-import { FiX, FiPrinter } from 'react-icons/fi';
+import React, { useRef } from 'react';
+import { FiX, FiPrinter, FiWifiOff } from 'react-icons/fi';
 import api from '../../services/api';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
+
+/* ============================================================
+   Cache settings (same React Query approach as the other pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+
+// Keyed by the signed-in user and the student, so re-opening a student's
+// card is instant and its history is still there offline. Modify Results
+// marks these as out of date when marks change.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+// Same request as the old loadTermHistory(). A lost connection throws, so a
+// saved copy is kept; any other failure means "no history" (as before).
+const fetchTermHistory = async (studentId) => {
+  try {
+    const historyResponse = await api.get(`/results/student/${studentId}/history`);
+    return historyResponse.data?.success ? (historyResponse.data.data || []) : [];
+  } catch (error) {
+    console.error('Error loading term history:', error);
+    if (isTransient(error)) throw error;
+    return [];
+  }
+};
 
 const ReportCard = ({
   student,
@@ -32,8 +73,24 @@ const ReportCard = ({
   customGrading = { isCustom: false, rules: [] }, // 🆕 New prop
 }) => {
   const printRef = useRef();
-  const [termHistory, setTermHistory] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const scope = useCacheScope();
+
+  /* ---------- Slow-network gate ---------- */
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+
+  // Term history (cached per student — replaces loadTermHistory)
+  const historyQuery = useQuery({
+    queryKey: adminKey(scope, 'term-history', student?.id),
+    queryFn: () => fetchTermHistory(student.id),
+    ...cacheOptions(slowNet),
+    enabled: student?.id !== undefined && student?.id !== null,
+    retry: 1, // keep the card quick to open when the server can't be reached
+  });
+  const termHistory = historyQuery.data ?? EMPTY_LIST;
+  const loading = historyQuery.isLoading;
+  const historyUnavailable = historyQuery.data === undefined && (historyQuery.isError || historyQuery.isPaused);
+  const offline = historyQuery.isPaused || isOffline();
 
   const safeSkills = Array.isArray(skills) ? skills : [];
   const safeCareerInsights = Array.isArray(careerInsights) ? careerInsights : [];
@@ -44,26 +101,7 @@ const ReportCard = ({
     schoolInfo?.logoUrl ||
     '';
 
-  useEffect(() => {
-    loadTermHistory();
-  }, [student?.id]);
-
-  const loadTermHistory = async () => {
-    setLoading(true);
-    try {
-      const historyResponse = await api.get(`/results/student/${student.id}/history`);
-      if (historyResponse.data?.success) {
-        setTermHistory(historyResponse.data.data || []);
-      } else {
-        setTermHistory([]);
-      }
-    } catch (error) {
-      console.error('Error loading term history:', error);
-      setTermHistory([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Term history loads through the cached historyQuery above.
 
   // 🆕 Internal helper for local usages within the card
   const resolveGrade = (marks) => {
@@ -308,7 +346,15 @@ const ReportCard = ({
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl w-full max-w-6xl max-h-[90vh] overflow-y-auto">
         <div className="sticky top-0 bg-white border-b p-4 flex justify-between items-center no-print z-10">
-          <h2 className="text-lg font-bold">Student Report Card</h2>
+          <div>
+            <h2 className="text-lg font-bold">Student Report Card</h2>
+            {historyUnavailable && (
+              <p className="text-xs text-amber-700 flex items-center gap-1 mt-0.5">
+                <FiWifiOff className="w-3 h-3" />
+                {`Performance history couldn't load${offline ? " — you're offline" : ''}. The card prints without it.`}
+              </p>
+            )}
+          </div>
           <div className="flex gap-2">
             <button onClick={handlePrint} className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-sm flex items-center gap-1 hover:bg-blue-700">
               <FiPrinter className="w-4 h-4" /> Print

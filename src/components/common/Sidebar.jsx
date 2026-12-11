@@ -19,6 +19,10 @@ import {
   FiX,
   FiTarget,
   FiHeart,
+  FiShield,
+  FiPieChart,
+  FiFileText,
+  FiSmartphone,
 } from 'react-icons/fi';
 
 // ============================================================
@@ -30,6 +34,7 @@ const MENU_LABELS = {
   bursar: 'BURSAR MENU',
   parent: 'PARENT MENU',
   pupil: 'PUPIL MENU',
+  superadmin: 'SUPER ADMIN MENU',
 };
 
 const ROLE_LABELS = {
@@ -38,6 +43,7 @@ const ROLE_LABELS = {
   bursar: 'Bursar',
   parent: 'Parent / Guardian',
   pupil: 'Pupil',
+  superadmin: 'Super Admin',
 };
 
 const PORTAL_TITLES = {
@@ -46,10 +52,111 @@ const PORTAL_TITLES = {
   bursar: 'Bursar Portal',
   parent: 'Parent Portal',
   pupil: 'Pupil Portal',
+  superadmin: 'Super Admin Portal',
+};
+
+// ============================================================
+// SUPER ADMIN
+// The super admin signs in apart from the schools (/sys-admin-login, token 'superAdminToken'), so it may
+// have no profile in the app context. It is recognised by its role (superadmin, super_admin, sysadmin ...)
+// or by its address (/sys-admin-dashboard, /sys-admin/...). Every other role is used exactly as it comes.
+//
+// To change where a super admin link goes, or to add one, edit SUPER_ADMIN_MENU below.
+// ============================================================
+const PORTAL_ROLES = ['admin', 'teacher', 'bursar', 'parent', 'pupil'];
+const SUPER_ADMIN_ROLES = ['superadmin', 'sysadmin', 'systemadmin', 'platformadmin', 'superadministrator'];
+const SUPER_ADMIN_AREA = /^\/sys-admin(?:-dashboard)?(?:\/|$)/i;   // /sys-admin-dashboard, /sys-admin/scholarships ... (not /sys-admin-login)
+const SUPER_ADMIN_LOGIN = '/sys-admin-login';
+const SUPER_ADMIN_HOME = '/sys-admin-dashboard';
+const SUPER_ADMIN_NAME = 'Engineer Stanzo';       // shown when no name is known (same as in Header.jsx)
+
+const currentPath = () => (typeof window !== 'undefined' && window.location ? window.location.pathname || '' : '');
+const effectiveRole = (role, path) => {
+  const spelled = typeof role === 'string' ? role.toLowerCase().replace(/[^a-z]/g, '') : '';
+  if (SUPER_ADMIN_ROLES.includes(spelled)) return 'superadmin';
+  if (!PORTAL_ROLES.includes(role) && SUPER_ADMIN_AREA.test(path)) return 'superadmin';
+  return role;
+};
+
+const textOf = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '');
+
+// Menu groups. Each link has a short line under it saying what is on that page.
+const SUPER_ADMIN_MENU = [
+  {
+    heading: 'OVERVIEW',
+    items: [
+      { path: SUPER_ADMIN_HOME, icon: FiHome, label: 'Dashboard', hint: 'Schools, SMS balance and payments' },
+    ],
+  },
+  {
+    heading: 'OPPORTUNITIES',
+    items: [
+      { path: '/sys-admin/scholarships', icon: FiAward, label: 'Scholarships & Events', hint: 'Shared with every school' },
+    ],
+  },
+];
+
+// ============================================================
+// MENU PIECES (the same list is drawn in the mobile and the desktop sidebar)
+// ============================================================
+const NAV_STYLES = {
+  mobile: {
+    heading: 'px-3 mb-2',
+    headingText: 'text-[8px]',
+    link: 'px-3 py-2.5 mx-1.5',
+    label: 'text-xs',
+    hint: 'text-[9px]',
+  },
+  desktop: {
+    heading: 'px-4 mb-3',
+    headingText: 'text-[10px]',
+    link: 'px-4 py-2.5 mx-2',
+    label: 'text-sm',
+    hint: 'text-[10px]',
+  },
+};
+
+const NavGroups = ({ groups, variant, onNavigate, isPathActive }) => {
+  const s = NAV_STYLES[variant];
+  return groups.map((group, groupIndex) => (
+    <div key={group.heading} className={groupIndex > 0 ? 'mt-4' : undefined}>
+      <div className={s.heading}>
+        <p className={`${s.headingText} text-blue-300 uppercase tracking-wider font-semibold`}>
+          {group.heading}
+        </p>
+      </div>
+      {group.items.map((item) => (
+        <NavLink
+          key={item.path}
+          to={item.path}
+          onClick={onNavigate}
+          className={({ isActive }) =>
+            `flex items-center gap-3 ${s.link} rounded-lg transition-all duration-200 ${
+              isPathActive(isActive, item.path)
+                ? 'bg-gradient-to-r from-green-600 to-blue-600 text-white shadow-lg'
+                : 'text-blue-100 hover:bg-white/10 hover:text-white'
+            }`
+          }
+        >
+          <item.icon className="w-4 h-4 flex-shrink-0" />
+          {item.hint ? (
+            <span className="min-w-0">
+              <span className={`block ${s.label} font-medium`}>{item.label}</span>
+              <span className={`block ${s.hint} leading-tight text-blue-200/80 mt-0.5`}>{item.hint}</span>
+            </span>
+          ) : (
+            <span className={`${s.label} font-medium`}>{item.label}</span>
+          )}
+        </NavLink>
+      ))}
+    </div>
+  ));
 };
 
 const Sidebar = ({ isMobile, isOpen, onClose }) => {
   const { user, logout } = useAuth();
+  const role = effectiveRole(user?.role, currentPath());
+  const isSuperAdmin = role === 'superadmin';
 
   // Close sidebar when clicking outside on mobile
   useEffect(() => {
@@ -99,7 +206,11 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
   ];
 
   const bursarMenu = [
-    { path: '/bursar/fees', icon: FiDollarSign, label: 'Fees' },
+    { path: '/bursar/dashboard', icon: FiPieChart, label: 'Dashboard' },
+    { path: '/bursar/payments', icon: FiDollarSign, label: 'Record Payments' },
+    { path: '/bursar/class-fees', icon: FiSettings, label: 'Class Fee Structures' },
+    { path: '/bursar/reports', icon: FiFileText, label: 'Financial Reports' },
+    { path: '/bursar/mpesa-settings', icon: FiSmartphone, label: 'M-PESA Settings' },
   ];
 
   const parentMenu = [
@@ -114,19 +225,52 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
   // PICK MENU + LABELS BY ROLE
   // ============================================================
   const menuItems =
-    user?.role === 'admin'
+    role === 'admin'
       ? adminMenu
-      : user?.role === 'bursar'
+      : role === 'bursar'
       ? bursarMenu
-      : user?.role === 'parent'
+      : role === 'parent'
       ? parentMenu
-      : user?.role === 'pupil'
+      : role === 'pupil'
       ? pupilMenu
       : teacherMenu;
 
-  const menuLabel = MENU_LABELS[user?.role] || 'MENU';
-  const roleLabel = ROLE_LABELS[user?.role] || 'User';
-  const portalTitle = PORTAL_TITLES[user?.role] || 'Portal';
+  const menuLabel = MENU_LABELS[role] || 'MENU';
+  const roleLabel = ROLE_LABELS[role] || 'User';
+  const portalTitle = PORTAL_TITLES[role] || 'Portal';
+
+  // Every menu is a list of groups; the other portals have one group, headed by their menu label.
+  const menuGroups = isSuperAdmin ? SUPER_ADMIN_MENU : [{ heading: menuLabel, items: menuItems }];
+
+  // Who is shown in the user card at the bottom
+  const userName = textOf(user?.name) || (isSuperAdmin ? SUPER_ADMIN_NAME : 'User');
+  const userInitial =
+    textOf(user?.name).charAt(0) || textOf(user?.role).charAt(0) || (isSuperAdmin ? SUPER_ADMIN_NAME.charAt(0) : 'U');
+
+  // ============================================================
+  // LOGOUT
+  // Everyone else signs out through the app context, as before. The super admin has its own session
+  // (token + login page): both tokens are removed and the login page is opened with a full page load, so
+  // nothing saved on screen for this session is left behind for the next person to sign in.
+  // ============================================================
+  const handleSuperAdminSignOut = () => {
+    try {
+      localStorage.removeItem('superAdminToken');
+      localStorage.removeItem('token');
+    } catch (e) {
+      // storage is blocked: still leave
+    }
+    if (user && typeof logout === 'function') {
+      try {
+        const result = logout();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch (e) {
+        // the context has nothing to end for this session
+      }
+    }
+    window.location.assign(SUPER_ADMIN_LOGIN);
+  };
+  const handleLogout = isSuperAdmin ? handleSuperAdminSignOut : logout;
 
   // ============================================================
   // NAV LINK ACTIVE RESOLVER
@@ -174,15 +318,15 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
 
         <aside
           id="sidebar"
-          className={`fixed top-0 left-0 h-full w-72 bg-gradient-to-b from-blue-900 via-blue-800 to-green-800 text-white z-50 transform transition-transform duration-300 ease-in-out shadow-2xl ${
+          className={`fixed top-0 left-0 h-full w-72 flex flex-col bg-gradient-to-b from-blue-900 via-blue-800 to-green-800 text-white z-50 transform transition-transform duration-300 ease-in-out shadow-2xl ${
             isOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
           {/* Logo */}
-          <div className="p-4 border-b border-blue-700/50">
+          <div className="relative p-4 border-b border-blue-700/50 flex-shrink-0">
             <div className="flex items-center gap-2">
               <div className="bg-gradient-to-r from-green-500 to-blue-500 rounded-lg p-1.5 shadow-lg flex-shrink-0">
-                <FiAward className="w-4 h-4 text-white" />
+                {isSuperAdmin ? <FiShield className="w-4 h-4 text-white" /> : <FiAward className="w-4 h-4 text-white" />}
               </div>
               <div className="min-w-0">
                 <h2 className="text-sm font-bold tracking-tight text-white truncate">
@@ -200,53 +344,48 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
           </div>
 
           {/* Menu */}
-          <nav className="flex-1 py-3 overflow-y-auto h-[calc(100vh-120px)]">
-            <div className="px-3 mb-2">
-              <p className="text-[8px] text-blue-300 uppercase tracking-wider font-semibold">
-                {menuLabel}
-              </p>
-            </div>
-            {menuItems.map((item) => (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                onClick={onClose}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 mx-1.5 rounded-lg transition-all duration-200 ${
-                    isPathActive(isActive, item.path)
-                      ? 'bg-gradient-to-r from-green-600 to-blue-600 text-white shadow-lg'
-                      : 'text-blue-100 hover:bg-white/10 hover:text-white'
-                  }`
-                }
-              >
-                <item.icon className="w-4 h-4 flex-shrink-0" />
-                <span className="text-xs font-medium">{item.label}</span>
-              </NavLink>
-            ))}
+          <nav className="flex-1 min-h-0 py-3 overflow-y-auto">
+            <NavGroups
+              groups={menuGroups}
+              variant="mobile"
+              onNavigate={onClose}
+              isPathActive={isPathActive}
+            />
           </nav>
 
           {/* User info */}
-          <div className="p-3 border-t border-blue-700/50">
+          <div className="p-3 border-t border-blue-700/50 flex-shrink-0">
             <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-blue-800/40 backdrop-blur-sm border border-blue-700/30">
               <div className="w-6 h-6 rounded-full bg-gradient-to-r from-green-500 to-blue-500 flex items-center justify-center shadow-md flex-shrink-0">
                 <span className="text-[10px] font-bold text-white">
-                  {user?.name?.charAt(0) || user?.role?.charAt(0) || 'U'}
+                  {userInitial}
                 </span>
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-[10px] font-medium truncate text-white">
-                  {user?.name || 'User'}
+                  {userName}
                 </p>
                 <p className="text-[8px] text-blue-300">{roleLabel}</p>
               </div>
-              <button
-                onClick={logout}
-                className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors flex-shrink-0"
-                title="Logout"
-              >
-                <FiLogOut className="w-3 h-3 text-blue-300 hover:text-red-400" />
-              </button>
+              {!isSuperAdmin && (
+                <button
+                  onClick={handleLogout}
+                  className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors flex-shrink-0"
+                  title="Logout"
+                >
+                  <FiLogOut className="w-3 h-3 text-blue-300 hover:text-red-400" />
+                </button>
+              )}
             </div>
+            {isSuperAdmin && (
+              <button
+                onClick={handleLogout}
+                className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-red-500/30 border border-red-300/40 text-white text-xs font-medium hover:bg-red-500/30 transition-colors"
+              >
+                <FiLogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            )}
           </div>
         </aside>
       </>
@@ -262,7 +401,7 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
       <div className="p-5 border-b border-blue-700/50">
         <div className="flex items-center gap-2 mb-2">
           <div className="bg-gradient-to-r from-green-500 to-blue-500 rounded-lg p-1.5 shadow-lg flex-shrink-0">
-            <FiAward className="w-5 h-5 text-white" />
+            {isSuperAdmin ? <FiShield className="w-5 h-5 text-white" /> : <FiAward className="w-5 h-5 text-white" />}
           </div>
           <div className="min-w-0">
             <h2 className="text-lg font-bold tracking-tight text-white truncate">
@@ -275,27 +414,11 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
 
       {/* Menu */}
       <nav className="flex-1 py-4 overflow-y-auto">
-        <div className="px-4 mb-3">
-          <p className="text-[10px] text-blue-300 uppercase tracking-wider font-semibold">
-            {menuLabel}
-          </p>
-        </div>
-        {menuItems.map((item) => (
-          <NavLink
-            key={item.path}
-            to={item.path}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-4 py-2.5 mx-2 rounded-lg transition-all duration-200 ${
-                isPathActive(isActive, item.path)
-                  ? 'bg-gradient-to-r from-green-600 to-blue-600 text-white shadow-lg'
-                  : 'text-blue-100 hover:bg-white/10 hover:text-white'
-              }`
-            }
-          >
-            <item.icon className="w-4 h-4 flex-shrink-0" />
-            <span className="text-sm font-medium">{item.label}</span>
-          </NavLink>
-        ))}
+        <NavGroups
+          groups={menuGroups}
+          variant="desktop"
+          isPathActive={isPathActive}
+        />
       </nav>
 
       {/* User info */}
@@ -303,23 +426,34 @@ const Sidebar = ({ isMobile, isOpen, onClose }) => {
         <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-blue-800/40 backdrop-blur-sm border border-blue-700/30">
           <div className="w-7 h-7 rounded-full bg-gradient-to-r from-green-500 to-blue-500 flex items-center justify-center shadow-md flex-shrink-0">
             <span className="text-xs font-bold text-white">
-              {user?.name?.charAt(0) || user?.role?.charAt(0) || 'U'}
+              {userInitial}
             </span>
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xs font-medium truncate text-white">
-              {user?.name || 'User'}
+              {userName}
             </p>
             <p className="text-[9px] text-blue-300">{roleLabel}</p>
           </div>
-          <button
-            onClick={logout}
-            className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors flex-shrink-0"
-            title="Logout"
-          >
-            <FiLogOut className="w-3.5 h-3.5 text-blue-300 hover:text-red-400" />
-          </button>
+          {!isSuperAdmin && (
+            <button
+              onClick={handleLogout}
+              className="p-1.5 hover:bg-red-500/20 rounded-lg transition-colors flex-shrink-0"
+              title="Logout"
+            >
+              <FiLogOut className="w-3.5 h-3.5 text-blue-300 hover:text-red-400" />
+            </button>
+          )}
         </div>
+        {isSuperAdmin && (
+          <button
+            onClick={handleLogout}
+            className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-red-500/30 border border-red-300/40 text-white text-sm font-medium hover:bg-red-500/30 transition-colors"
+          >
+            <FiLogOut className="w-4 h-4" />
+            Sign out
+          </button>
+        )}
       </div>
     </aside>
   );

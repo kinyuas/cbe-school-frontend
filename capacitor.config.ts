@@ -2,11 +2,12 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.stancylus.cbeschool',
-  appName: 'EduNexa',
+  appName: 'EduNexa CBE',
   webDir: 'build',
-  // ⚠️ REMOVED server.url — this is why the WebView showed "ERR_FAILED".
-  // Capacitor now serves the app locally from the bundled build,
-  // so the login page works even with zero internet.
+  server: {
+    url: 'https://cbe-school-frontend.vercel.app',
+    cleartext: true
+  },
   plugins: {
     SplashScreen: {
       launchShowDuration: 2000,

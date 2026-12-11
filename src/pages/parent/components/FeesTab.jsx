@@ -1,11 +1,101 @@
 // src/pages/parent/components/FeesTab.jsx
-import React from 'react';
+import React, { useState } from 'react';
 import api from '../../../services/api';
 import { useQuery } from '@tanstack/react-query';
-import { FiDollarSign, FiAlertCircle, FiCheckCircle, FiTrendingUp, FiCalendar } from 'react-icons/fi';
+import toast from 'react-hot-toast';
+import { FiDollarSign, FiAlertCircle, FiCheckCircle, FiTrendingUp, FiCalendar, FiSmartphone, FiCopy } from 'react-icons/fi';
 
 const fmt = (n) => `KSh ${Number(n || 0).toLocaleString()}`;
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString() : '-');
+
+const MpesaPayCard = ({ pupil }) => {
+  const [amount, setAmount] = useState('');
+  const [phone, setPhone] = useState('');
+  const [sending, setSending] = useState(false);
+  const [info, setInfo] = useState(null);
+
+  React.useEffect(() => {
+    if (!pupil?._id) return;
+    api.get(`/parent/mpesa-info/${pupil._id}`)
+      .then((r) => setInfo(r.data?.data || null))
+      .catch(() => setInfo(null));
+  }, [pupil?._id]);
+
+  if (!info || !info.available) return null;
+
+  const copy = (text) => {
+    navigator.clipboard?.writeText(text);
+    toast.success('Copied');
+  };
+
+  const handleStk = async (e) => {
+    e.preventDefault();
+    if (!amount || Number(amount) < 1) return toast.error('Enter a valid amount');
+    if (!phone) return toast.error('Enter your M-PESA phone number');
+    setSending(true);
+    try {
+      const res = await api.post('/parent/mpesa/stk-push', {
+        pupilId: pupil._id, amount: Number(amount), phone,
+      });
+      toast.success(res.data.message || 'Check your phone for M-PESA PIN prompt', { duration: 6000 });
+      setAmount('');
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'STK Push failed', { duration: 7000 });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="bg-gradient-to-br from-emerald-50 to-blue-50 border border-emerald-200 rounded-xl p-4 sm:p-5">
+      <h3 className="text-sm font-bold text-emerald-800 flex items-center gap-2 mb-3">
+        <FiSmartphone /> Pay via M-PESA
+      </h3>
+
+      <div className="bg-white rounded-lg p-3 mb-3 text-xs">
+        <div className="flex items-center justify-between mb-1">
+          <span className="text-gray-500">School PayBill</span>
+          <button onClick={() => copy(info.paybill)} className="text-emerald-600 flex items-center gap-1">
+            <FiCopy /> Copy
+          </button>
+        </div>
+        <p className="font-mono text-lg font-bold text-gray-800">{info.paybill}</p>
+        <div className="flex items-center justify-between mt-2">
+          <span className="text-gray-500">Account Number</span>
+          <button onClick={() => copy(info.accountNumber)} className="text-emerald-600 flex items-center gap-1">
+            <FiCopy /> Copy
+          </button>
+        </div>
+        <p className="font-mono text-sm font-bold text-gray-800 break-all">{info.accountNumber}</p>
+      </div>
+
+      <form onSubmit={handleStk} className="space-y-2">
+        <input
+          type="number" min="1" value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          placeholder="Amount (KSh)"
+          className="w-full p-2.5 border rounded-lg text-sm"
+        />
+        <input
+          type="tel" value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="Your M-PESA phone (07XXXXXXXX)"
+          className="w-full p-2.5 border rounded-lg text-sm"
+        />
+        <button
+          type="submit" disabled={sending}
+          className="w-full py-2.5 rounded-lg bg-emerald-600 text-white font-bold text-sm disabled:opacity-50"
+        >
+          {sending ? 'Sending prompt…' : 'Pay with STK Push'}
+        </button>
+      </form>
+
+      <p className="text-[10px] text-gray-500 mt-2">
+        Or pay manually: open M-PESA → Lipa na M-PESA → PayBill → enter the PayBill and account number above.
+      </p>
+    </div>
+  );
+};
 
 const FeesTab = ({ pupil }) => {
   const currentYear = new Date().getFullYear();
@@ -19,7 +109,7 @@ const FeesTab = ({ pupil }) => {
     staleTime: 2 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
     enabled: !!pupil._id,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
   if (isLoading) return <div className="text-center py-12 text-sm text-gray-500">Loading fee statement…</div>;
@@ -37,7 +127,10 @@ const FeesTab = ({ pupil }) => {
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Summary cards — stacked on very small, 3-col on sm+ */}
+      {/* M-PESA Pay Card */}
+      <MpesaPayCard pupil={pupil} />
+
+      {/* Summary cards */}
       <div className="grid grid-cols-1 xs:grid-cols-3 sm:grid-cols-3 gap-2 sm:gap-4">
         <div className="bg-blue-50 border border-blue-100 p-3 sm:p-4 rounded-xl text-center">
           <p className="text-[10px] sm:text-xs text-blue-600 font-semibold uppercase">Total Due ({currentYear})</p>
@@ -57,7 +150,7 @@ const FeesTab = ({ pupil }) => {
         </div>
       </div>
 
-      {/* Term breakdown table — horizontal scroll on mobile */}
+      {/* Existing term breakdown + payments tables — UNCHANGED */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-3 sm:p-4">
         <h3 className="text-xs sm:text-sm font-bold text-gray-800 mb-3 flex items-center gap-2">
           <FiCheckCircle className="text-blue-500" /> Fee Allocation Breakdown
@@ -105,7 +198,6 @@ const FeesTab = ({ pupil }) => {
         </div>
       </div>
 
-      {/* Payments */}
       {data.payments && data.payments.length > 0 && (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-3 sm:p-4">
           <h3 className="text-xs sm:text-sm font-bold text-gray-800 mb-3 flex items-center gap-2">

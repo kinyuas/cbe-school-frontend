@@ -4,9 +4,14 @@ import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
 import { FiMail, FiLock, FiShield, FiArrowLeft } from 'react-icons/fi';
+import { useQueryClient } from '@tanstack/react-query';
+
+// Logging in needs the server, so refuse clearly when the device is offline
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
 const SuperAdminLogin = () => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [step, setStep] = useState('email'); // 'email' or 'code'
@@ -14,6 +19,7 @@ const SuperAdminLogin = () => {
 
   const handleRequestCode = async (e) => {
     e.preventDefault();
+    if (isOffline()) return toast.error("You're offline — code NOT sent. Reconnect and try again.");
     setLoading(true);
     try {
       await api.post('/administrator/login-request', { email });
@@ -28,9 +34,12 @@ const SuperAdminLogin = () => {
 
   const handleVerifyCode = async (e) => {
     e.preventDefault();
+    if (isOffline()) return toast.error("You're offline — can't verify the code. Reconnect and try again.");
     setLoading(true);
     try {
       const res = await api.post('/administrator/login-verify', { email, code });
+      // Start clean: no saved super admin data from an earlier session
+      queryClient.removeQueries({ queryKey: ['superadmin'] });
       localStorage.setItem('superAdminToken', res.data.token);
       toast.success('Welcome Super Admin');
       navigate('/sys-admin-dashboard');

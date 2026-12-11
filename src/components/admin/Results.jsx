@@ -1,43 +1,129 @@
 // Results.js - Updated to use API
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Layout from '../common/Layout';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
-import { FiSearch, FiEye, FiAward } from 'react-icons/fi';
+import { FiSearch, FiEye, FiAward, FiRefreshCw, FiWifiOff, FiAlertCircle } from 'react-icons/fi';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
+
+/* ============================================================
+   Cache settings (same React Query approach as the other pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+
+// Same cache entries as the Students, Reports and Modify Results pages,
+// so whichever page opens first fills them for the others.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+// On very slow (2G) connections: load once, then refetch only on Refresh.
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+const oldest = (...stamps) => {
+  const s = stamps.filter(Boolean);
+  return s.length ? Math.min(...s) : 0;
+};
+
+// Same requests as before; they throw on failure so the last good copy is kept.
+const fetchPupils = async () => {
+  const res = await api.get('/pupils');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load students');
+  return res.data.data || [];
+};
+
+const fetchResults = async () => {
+  const res = await api.get('/results');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load results');
+  return res.data.data || [];
+};
+
+const SavedDataNotice = ({ offline, savedAt }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-2 text-sm flex items-center gap-2 mb-4">
+    <FiWifiOff className="w-4 h-4 flex-shrink-0" />
+    <span>
+      {`${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. The latest changes may not be included.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, onRetry }) => (
+  <div className="text-center py-16 bg-white rounded-xl shadow-md">
+    {offline
+      ? <FiWifiOff className="w-14 h-14 mx-auto text-amber-500 mb-3" />
+      : <FiAlertCircle className="w-14 h-14 mx-auto text-red-500 mb-3" />}
+    <h3 className="font-bold text-gray-800 mb-1">{offline ? "You're offline" : 'Could not load learning outcomes'}</h3>
+    <p className="text-sm text-gray-500 mb-4">
+      {offline
+        ? 'There is no saved copy of the learners and results yet. Connect to the internet, then try again.'
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+      Try again
+    </button>
+  </div>
+);
 
 // ... (keep your existing competence levels and learning areas) ...
 
 const Results = () => {
-  const [pupils, setPupils] = useState([]);
-  const [results, setResults] = useState([]);
+  const scope = useCacheScope();
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+
+  // Learners and results (cached — replaces loadData)
+  const pupilsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupils'),
+    queryFn: fetchPupils,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const resultsQuery = useQuery({
+    queryKey: adminKey(scope, 'results'),
+    queryFn: fetchResults,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const pupils = pupilsQuery.data ?? EMPTY_LIST;
+  const results = resultsQuery.data ?? EMPTY_LIST;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPupil, setSelectedPupil] = useState(null);
-  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  const queries = [pupilsQuery, resultsQuery];
+  const loading = queries.some((q) => q.isLoading);
+  const refreshing = queries.some((q) => q.isFetching);
+  const offline = queries.some((q) => q.isPaused) || isOffline();
+  const dataUnavailable = !loading && queries.some((q) => q.data === undefined && (q.isError || q.isPaused));
+  const showSavedNotice = !dataUnavailable && queries.some((q) => q.data !== undefined && (q.isError || q.isPaused));
+  const savedAt = oldest(...queries.map((q) => q.dataUpdatedAt));
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      // Fetch pupils from API
-      const pupilsRes = await api.get('/pupils');
-      if (pupilsRes.data?.success) {
-        setPupils(pupilsRes.data.data || []);
-      }
-
-      // Fetch results from API
-      const resultsRes = await api.get('/results');
-      if (resultsRes.data?.success) {
-        setResults(resultsRes.data.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading data:', error);
-      toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
+  const handleRefresh = async () => {
+    if (isOffline()) {
+      toast.error("You're offline — showing saved data");
+      return;
     }
+    const outcomes = await Promise.all(queries.map((q) => q.refetch()));
+    if (outcomes.some((r) => r.isError)) toast.error('Failed to load data');
+  };
+
+  const handleRetry = () => {
+    queries.forEach((q) => q.refetch());
   };
 
   const getCompetenceLevel = (marks) => {
@@ -72,6 +158,14 @@ const Results = () => {
     );
   }
 
+  if (dataUnavailable) {
+    return (
+      <Layout title="CBE Learning Outcomes" subtitle="Competency Based Assessment Results">
+        <LoadProblem offline={offline} onRetry={handleRetry} />
+      </Layout>
+    );
+  }
+
   return (
     <Layout title="CBE Learning Outcomes" subtitle="Competency Based Assessment Results">
       {/* Competence Level Guide */}
@@ -89,6 +183,18 @@ const Results = () => {
           ))}
         </div>
       </div>
+
+      {/* Refresh + saved-data notice */}
+      <div className="flex justify-end mb-3">
+        <button
+          onClick={handleRefresh}
+          disabled={refreshing}
+          className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 disabled:opacity-50"
+        >
+          <FiRefreshCw className={refreshing ? 'animate-spin' : ''} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+        </button>
+      </div>
+      {showSavedNotice && <SavedDataNotice offline={offline} savedAt={savedAt} />}
 
       {/* Search Bar */}
       <div className="bg-white rounded-xl shadow-md p-4 mb-6">

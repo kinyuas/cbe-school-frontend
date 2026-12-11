@@ -229,10 +229,10 @@ const ResultsTab = ({ pupil }) => {
       const res = await api.get(`/results/pupil/${pupil._id}`);
       return res.data?.success ? (res.data.data || []) : [];
     },
-    staleTime: 2 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
+    staleTime: 5 * 60 * 1000, // 🆕 Cache for 5 minutes
+    gcTime: 15 * 60 * 1000,
     enabled: !!pupil._id,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev, // 🆕 Show previous data instantly
   });
 
   // -------- Compute exam positions (client-side, mirrors admin logic) --------
@@ -315,8 +315,8 @@ const ResultsTab = ({ pupil }) => {
       }));
     },
     enabled: !!pupil._id && rawResults.length > 0,
-    staleTime: 2 * 60 * 1000,
-    placeholderData: (prev) => prev, 
+    staleTime: 5 * 60 * 1000, // 🆕 Cache for 5 minutes
+    placeholderData: (prev) => prev, // 🆕 Show previous data instantly
   });
 
   const generateCareerInsights = async (student) => {

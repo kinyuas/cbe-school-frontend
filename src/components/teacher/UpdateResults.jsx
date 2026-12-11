@@ -6,41 +6,22 @@ import toast from 'react-hot-toast';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDeviceDetection, useResponsiveClasses } from '../../hooks/useDeviceDetection';
 import {
-  FiSearch, FiFilter, FiSave, FiBookOpen,
+  FiSearch, FiFilter, FiSave, FiBookOpen, FiLayers,
   FiClock, FiAlertCircle, FiLock, FiRefreshCw, FiCheck,
   FiStar, FiPlus, FiTrash2, FiEdit2, FiX, FiUser, FiCalendar
 } from 'react-icons/fi';
 import { useAuth } from '../../context/AuthContext';
+import {
+  classSubjects, examCoversClass, examSubjectPlan, examSubjectsForClass,
+} from '../../utils/curriculum';
 
-/* ============================================================
-   Constants (unchanged)
-   ============================================================ */
 const CLASS_ORDER = [
   'Play Group', 'Pre-Primary 1', 'Pre-Primary 2',
   'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
   'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'
 ];
 
-const getSubjectConfig = (className) => {
-  const config = {
-    'Play Group': { subjects: ['Language Activities', 'Mathematical Activities', 'Environmental Activities', 'Psychomotor and Creative Activities'], streamRequired: false },
-    'Pre-Primary 1': { subjects: ['Language Activities', 'Mathematical Activities', 'Environmental Activities', 'Psychomotor and Creative Activities'], streamRequired: false },
-    'Pre-Primary 2': { subjects: ['Language Activities', 'Mathematical Activities', 'Environmental Activities', 'Psychomotor and Creative Activities'], streamRequired: false },
-    'Grade 1': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'], streamRequired: false },
-    'Grade 2': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'], streamRequired: false },
-    'Grade 3': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'], streamRequired: false },
-    'Grade 4': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education'], streamRequired: false },
-    'Grade 5': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education', 'Agriculture and Nutrition'], streamRequired: false },
-    'Grade 6': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education', 'Agriculture and Nutrition'], streamRequired: false },
-    'Grade 7': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'], streamRequired: true },
-    'Grade 8': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'], streamRequired: true },
-    'Grade 9': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'], streamRequired: true },
-    'Grade 10': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'], streamRequired: true },
-    'Grade 11': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'], streamRequired: true },
-    'Grade 12': { subjects: ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'], streamRequired: true }
-  };
-  return config[className] || { subjects: [], streamRequired: false };
-};
+const TERMS = ['Term 1', 'Term 2', 'Term 3'];
 
 const DEFAULT_SKILL_CATEGORIES = [
   'Sports', 'Music', 'Drama', 'Art & Design', 'Leadership',
@@ -50,6 +31,55 @@ const DEFAULT_SKILL_CATEGORIES = [
 const DEFAULT_PROFICIENCY_LEVELS = [
   'Beginner', 'Developing', 'Proficient', 'Advanced', 'Exceptional'
 ];
+
+// Used only for classes that have no subject set-up yet
+// (School Settings → Subjects & papers holds each class's subjects)
+const CBE_SUBJECTS_BY_GRADE = {
+  'Play Group': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
+  'Pre-Primary 1': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
+  'Pre-Primary 2': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
+  'Grade 1': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
+  'Grade 2': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
+  'Grade 3': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
+  'Grade 4': ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education'],
+  'Grade 5': ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education', 'Agriculture and Nutrition'],
+  'Grade 6': ['English', 'Kiswahili', 'Mathematics', 'Science and Technology', 'Social Studies', 'Religious Education', 'Creative Arts', 'Physical and Health Education', 'Agriculture and Nutrition'],
+  'Grade 7': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
+  'Grade 8': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
+  'Grade 9': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
+  'Grade 10': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
+  'Grade 11': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
+  'Grade 12': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
+};
+
+const isBlank = (v) => v === '' || v === null || v === undefined;
+const validMark = (v, max) => !isBlank(v) && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= max;
+// Final marks are shown (and saved) as whole numbers, rounded to the nearest
+const roundMark = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? null : Math.round(Number(v)));
+
+// Pupils are listed with the smallest admission number at the top. The compare is number-aware,
+// so 2 comes before 10 (and ADM-9 before ADM-10); pupils with no admission number go last.
+const byAdmNo = (a, b) => {
+  const aBlank = isBlank(a.admNo);
+  const bBlank = isBlank(b.admNo);
+  if (aBlank || bBlank) {
+    if (aBlank && bBlank) return (a.name || '').localeCompare(b.name || '');
+    return aBlank ? 1 : -1;
+  }
+  const byNumber = String(a.admNo).trim().localeCompare(String(b.admNo).trim(), undefined, { numeric: true, sensitivity: 'base' });
+  return byNumber || (a.name || '').localeCompare(b.name || '');
+};
+
+// Paper maths: each paper contributes (score ÷ max) × weight. Unentered papers add nothing.
+const weightedMark = (papers, scores) => papers.reduce((sum, pp) => (
+  validMark(scores[pp.name], pp.maxMarks)
+    ? sum + (Number(scores[pp.name]) / pp.maxMarks) * (Number(pp.weight) || 0)
+    : sum
+), 0);
+const paperComplete = (papers, scores) => papers.every((pp) => validMark(scores[pp.name], pp.maxMarks));
+const paperEntriesFor = (papers, scores) => papers
+  .filter((pp) => validMark(scores[pp.name], pp.maxMarks))
+  .map((pp) => ({ name: pp.name, score: Number(scores[pp.name]), maxMarks: pp.maxMarks, weight: pp.weight }));
 
 /* ============================================================
    Fetcher — single cached config bundle
@@ -69,9 +99,6 @@ const fetchConfigBundle = async () => {
   return { school, skillsCfg, students, exams };
 };
 
-/* ============================================================
-   Component
-   ============================================================ */
 const UpdateResults = () => {
   const { user } = useAuth();
   const deviceInfo = useDeviceDetection();
@@ -91,7 +118,7 @@ const UpdateResults = () => {
     queryFn: fetchConfigBundle,
     staleTime: 5 * 60 * 1000,
     enabled: !slowNet,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
   const schoolInfoRaw = configBundle?.school || null;
@@ -109,27 +136,17 @@ const UpdateResults = () => {
 
   /* ---------- Derived dropdowns ---------- */
   const availableClasses = useMemo(() => {
+    const classRank = (name) => (CLASS_ORDER.indexOf(name) === -1 ? 999 : CLASS_ORDER.indexOf(name));
     const activeClassNames = (schoolInfo.classes || []).filter(c => c.isActive !== false).map(c => c.name);
-    const sorted = [...activeClassNames].sort((a, b) => {
-      const ia = CLASS_ORDER.indexOf(a);
-      const ib = CLASS_ORDER.indexOf(b);
-      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-    });
+    const sorted = [...activeClassNames].sort((a, b) => classRank(a) - classRank(b));
     if (sorted.length === 0) {
       const fallback = ['Play Group', 'Pre-Primary 1', 'Pre-Primary 2', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9'];
-      return fallback.sort((a, b) => {
-        const ia = CLASS_ORDER.indexOf(a);
-        const ib = CLASS_ORDER.indexOf(b);
-        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-      });
+      return fallback.sort((a, b) => classRank(a) - classRank(b));
     }
     return sorted;
   }, [schoolInfo]);
 
-  const availableExamTypes = useMemo(
-    () => [...new Set(exams.map(e => e.type).filter(Boolean))],
-    [exams]
-  );
+  const availableExamTypes = useMemo(() => [...new Set(exams.map(e => e.type).filter(Boolean))], [exams]);
 
   /* ---------- Writable state ---------- */
   const [activeTab, setActiveTab] = useState('academic');
@@ -139,9 +156,11 @@ const UpdateResults = () => {
   const [selectedExamType, setSelectedExamType] = useState('');
   const [selectedExamName, setSelectedExamName] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
+  const [selectedPaper, setSelectedPaper] = useState(''); // paper being uploaded (multi-paper subjects)
   const [searchTerm, setSearchTerm] = useState('');
 
   const [studentScores, setStudentScores] = useState({});
+  const [localPaperScores, setLocalPaperScores] = useState({}); // { pupilId: { paperName: value } }
   const [saveStatus, setSaveStatus] = useState({});
   const saveTimeouts = useRef({});
   const [saving, setSaving] = useState(false);
@@ -158,26 +177,23 @@ const UpdateResults = () => {
   const [timeWarning, setTimeWarning] = useState(false);
   const [examNotStarted, setExamNotStarted] = useState(false);
 
-  /* ---------- Derived filter values ---------- */
+  /* ---------- Stream helpers ---------- */
+  // Stream choice only applies when a class has MORE than one stream
+  const classHasMultipleStreams = (className) => {
+    const classData = schoolInfo.classes?.find(c => c.name === className);
+    return !!classData?.streams && classData.streams.length > 1;
+  };
+
   const availableStreams = useMemo(() => {
-    if (!selectedClass) return [];
+    if (!selectedClass || !classHasMultipleStreams(selectedClass)) return [];
     const classData = schoolInfo.classes?.find(c => c.name === selectedClass);
     return classData?.streams || [];
   }, [selectedClass, schoolInfo]);
 
-  const subjectConfig = useMemo(() => getSubjectConfig(selectedClass), [selectedClass]);
-
-  const availableExamNames = useMemo(() => {
-    if (!selectedExamType || !selectedTerm) return [];
-    return [...new Set(
-      exams.filter(e => e.type === selectedExamType && e.term === selectedTerm).map(e => e.title)
-    )];
-  }, [selectedExamType, selectedTerm, exams]);
-
   const filteredStudents = useMemo(() => {
     let filtered = [...students];
     if (selectedClass) filtered = filtered.filter(s => s.class === selectedClass);
-    if (selectedStream && selectedStream !== 'all' && availableStreams.length > 1) {
+    if (selectedStream && selectedStream !== 'all' && classHasMultipleStreams(selectedClass)) {
       filtered = filtered.filter(s => s.stream === selectedStream);
     }
     if (searchTerm) {
@@ -186,8 +202,8 @@ const UpdateResults = () => {
         s.name?.toLowerCase().includes(q) || s.admNo?.toString().includes(searchTerm)
       );
     }
-    return filtered;
-  }, [students, selectedClass, selectedStream, searchTerm, availableStreams]);
+    return filtered.sort(byAdmNo); // smallest admission number first
+  }, [students, selectedClass, selectedStream, searchTerm, schoolInfo]);
 
   /* ---------- Reset downstream filters when parents change ---------- */
   useEffect(() => { setSelectedStream(''); }, [selectedClass]);
@@ -198,7 +214,70 @@ const UpdateResults = () => {
     setCanUploadResults(false);
     setExamNotStarted(false);
     setSelectedSubject('');
+    setSelectedPaper('');
   }, [selectedExamType, selectedTerm]);
+
+  // Typed-but-unsaved paper marks belong to one subject/paper view: clear them when the view changes
+  useEffect(() => {
+    setLocalPaperScores({});
+    setSaveStatus({});
+  }, [selectedClass, selectedSubject, selectedExamName, selectedExamType, selectedTerm]);
+
+  /* ---------- All results (used for the subject list, as in Modify Records) ---------- */
+  const { data: allResults } = useQuery({
+    queryKey: ['admin', 'results-all'],
+    queryFn: async () => {
+      const res = await api.get('/results');
+      return res.data?.data || [];
+    },
+    enabled: !slowNet && !!selectedClass,
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  });
+
+  /* ---------- The exam being marked (same rule as Modify Records) ---------- */
+  const examForMarks = useMemo(() => exams.find(e =>
+    e.type === selectedExamType && e.title === selectedExamName && e.term === selectedTerm &&
+    Number(e.year) === Number(new Date().getFullYear()) && (!selectedClass || examCoversClass(e, selectedClass))
+  ) || null, [exams, selectedExamType, selectedExamName, selectedTerm, selectedClass]);
+
+  /* ---------- Subjects (same logic as Modify Records) ---------- */
+  const availableSubjects = useMemo(() => {
+    if (!selectedClass) return [];
+    const configured = classSubjects(schoolInfo, selectedClass).map(s => s.name);
+    const baseSubjects = configured.length ? configured : (CBE_SUBJECTS_BY_GRADE[selectedClass] || []);
+    const isThisClass = (r) => r.pupilId?.class === selectedClass || r.class === selectedClass;
+    const resultSubjects = (allResults || []).filter(isThisClass).map(r => r.subject);
+
+    // An exam with its own subject list shows those (plus any already marked)
+    const examOwn = examForMarks ? examSubjectsForClass(examForMarks, selectedClass) : null;
+    if (examOwn) {
+      const marked = (allResults || [])
+        .filter(r => isThisClass(r) && r.examName === examForMarks.title
+          && r.term === examForMarks.term && Number(r.year) === Number(examForMarks.year))
+        .map(r => r.subject);
+      return [...new Set([...examOwn, ...marked])].filter(Boolean);
+    }
+
+    const examSubjects = exams.filter(e => e.class === selectedClass || e.classes?.includes(selectedClass))
+      .flatMap(e => examSubjectsForClass(e, selectedClass) || e.subjects || []);
+    const extras = [...new Set([...examSubjects, ...resultSubjects])].filter(s => s && !baseSubjects.includes(s)).sort();
+    return [...new Set([...baseSubjects, ...extras])].filter(Boolean);
+  }, [selectedClass, exams, allResults, schoolInfo, examForMarks]);
+
+  /* ---------- Papers for the chosen subject ---------- */
+  const marksPlan = useMemo(() => (
+    examForMarks && selectedClass && selectedSubject
+      ? examSubjectPlan(examForMarks, selectedClass, selectedSubject, schoolInfo)
+      : { mode: examForMarks?.assessmentMode === 'papers' ? 'papers' : 'single', papers: null }
+  ), [examForMarks, selectedClass, selectedSubject, schoolInfo]);
+
+  const papers = marksPlan.papers; // null = one mark out of 100
+
+  // The paper being uploaded: the chosen one, or the first paper by default
+  const activePaper = useMemo(() => (
+    papers ? (papers.find(p => p.name === selectedPaper) || papers[0]) : null
+  ), [papers, selectedPaper]);
 
   /* ---------- Existing scores query ---------- */
   const scoresKey = ['admin', 'existing-scores', selectedClass, selectedSubject, selectedExamType, selectedExamName, selectedTerm];
@@ -221,17 +300,45 @@ const UpdateResults = () => {
     },
     enabled: scoresEnabled,
     staleTime: 30_000,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
   useEffect(() => {
     if (!existingScores) return;
     const map = {};
     existingScores.forEach(r => {
-      if (r.pupilId?._id || r.pupilId) map[r.pupilId?._id || r.pupilId] = r.marks;
+      const pid = r.pupilId?._id || r.pupilId;
+      if (pid) map[pid] = r.marks;
     });
     setStudentScores(map);
   }, [existingScores]);
+
+  // Saved result per learner (carries the saved marks for every paper)
+  const savedByPupil = useMemo(() => {
+    const m = {};
+    (existingScores || []).forEach(r => {
+      const pid = r.pupilId?._id || r.pupilId;
+      if (pid) m[pid] = r;
+    });
+    return m;
+  }, [existingScores]);
+
+  const rows = useMemo(
+    () => filteredStudents.map(s => ({ ...s, dbResult: savedByPupil[s._id] })),
+    [filteredStudents, savedByPupil]
+  );
+
+  // How many learners already have a saved mark for each paper (shown on the paper picker)
+  const paperProgress = useMemo(() => {
+    const counts = {};
+    if (!papers) return counts;
+    papers.forEach(pp => {
+      counts[pp.name] = rows.filter(r => validMark(
+        (r.dbResult?.papers || []).find(x => x.name === pp.name)?.score, pp.maxMarks
+      )).length;
+    });
+    return counts;
+  }, [papers, rows]);
 
   /* ---------- Existing skills query ---------- */
   const skillsKey = ['admin', 'existing-skills', selectedClass, selectedStream, selectedTerm];
@@ -252,7 +359,7 @@ const UpdateResults = () => {
     },
     enabled: skillsEnabled,
     staleTime: 60_000,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
   useEffect(() => {
@@ -266,7 +373,7 @@ const UpdateResults = () => {
     setSkillsData(map);
   }, [fetchedSkills]);
 
-  /* ---------- Exam deadline check (unchanged) ---------- */
+  /* ---------- Exam deadline check ---------- */
   const checkExamUploadDeadline = useCallback((examName, examType) => {
     const exam = exams.find(e => e.title === examName && e.type === examType);
     if (!exam) return true;
@@ -302,62 +409,150 @@ const UpdateResults = () => {
     if (selectedExamName && selectedExamType) checkExamUploadDeadline(selectedExamName, selectedExamType);
   }, [selectedExamName, selectedExamType, checkExamUploadDeadline]);
 
-  /* ---------- Score handlers (write path unchanged) ---------- */
+  /* ---------- Paper helpers ---------- */
+  // Saved paper marks for a learner, as { paperName: score }
+  const savedPaperScores = (student) =>
+    Object.fromEntries((student.dbResult?.papers || []).map(pp => [pp.name, pp.score]));
+
+  // What is typed for a paper, otherwise what is saved
+  const paperScoresFor = (student) => ({ ...savedPaperScores(student), ...(localPaperScores[student._id] || {}) });
+
+  // The learner's subject mark out of 100, whole number. Only shown once every paper is in;
+  // until then it stays blank, unless a mark was saved before papers were introduced.
+  const markFor = (student) => {
+    if (papers) {
+      const scores = paperScoresFor(student);
+      if (paperComplete(papers, scores)) return roundMark(weightedMark(papers, scores));
+      const typedAny = papers.some(pp => !isBlank(scores[pp.name]));
+      return !typedAny && !isBlank(student.dbResult?.marks) ? roundMark(student.dbResult.marks) : null;
+    }
+    const v = studentScores[student._id];
+    return isBlank(v) || isNaN(parseFloat(v)) ? null : parseFloat(v);
+  };
+
+  /* ---------- Score handlers ---------- */
   const handleScoreChange = (studentId, value) => {
     setStudentScores(prev => ({ ...prev, [studentId]: value }));
     setSaveStatus(prev => ({ ...prev, [studentId]: null }));
   };
 
-  const handleBlurAutoSave = async (studentId, value) => {
-    if (!canUploadResults) return;
-    const marks = parseFloat(value);
-    if (isNaN(marks) || marks < 0 || marks > 100) return;
+  const handlePaperChange = (pupilId, paper, value) => {
+    if (!isBlank(value)) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0) return;
+      if (n > paper.maxMarks) {
+        toast.error(`${paper.name} is marked out of ${paper.maxMarks}`, { id: 'paper-max' });
+        return;
+      }
+    }
+    setLocalPaperScores(prev => ({ ...prev, [pupilId]: { ...(prev[pupilId] || {}), [paper.name]: value } }));
+    setSaveStatus(prev => ({ ...prev, [pupilId]: null }));
+  };
 
-    setSaveStatus(prev => ({ ...prev, [studentId]: 'saving' }));
+  // Writes one learner's result. In paper mode the whole paper set goes with it,
+  // so marks already saved for the other papers are kept.
+  const saveRow = async (student, marks, paperEntries, assessed = true) => {
+    if (!canUploadResults) return;
+    setSaveStatus(prev => ({ ...prev, [student._id]: 'saving' }));
+
     try {
       const payload = {
-        pupilId: studentId, subject: selectedSubject, marks,
+        pupilId: student._id, subject: selectedSubject, marks,
         examType: selectedExamType, examName: selectedExamName,
         term: selectedTerm, year: new Date().getFullYear(),
+        ...(paperEntries ? {
+          papers: paperEntries,
+          assessmentMode: 'papers',
+          competencyLevel: assessed ? (getCompetencyFromMarks(marks)?.level || 'Not Assessed') : 'Not Assessed',
+        } : {}),
       };
-      const response = await api.post('/results', payload);
+
+     // POST creates or updates (open to teachers); PUT is admin-only
+const response = await api.post('/results', payload);
+
       if (response.data.success) {
-        setSaveStatus(prev => ({ ...prev, [studentId]: 'saved' }));
-        if (saveTimeouts.current[studentId]) clearTimeout(saveTimeouts.current[studentId]);
-        saveTimeouts.current[studentId] = setTimeout(() => {
+        setSaveStatus(prev => ({ ...prev, [student._id]: 'saved' }));
+        if (saveTimeouts.current[student._id]) clearTimeout(saveTimeouts.current[student._id]);
+        saveTimeouts.current[student._id] = setTimeout(() => {
           setSaveStatus(prev => {
             const n = { ...prev };
-            delete n[studentId];
+            delete n[student._id];
             return n;
           });
         }, 3000);
-        // Keep cache coherent for the current filter combo
         queryClient.invalidateQueries({ queryKey: scoresKey });
+        queryClient.invalidateQueries({ queryKey: ['admin', 'results-all'] });
       } else {
-        setSaveStatus(prev => ({ ...prev, [studentId]: 'error' }));
+        setSaveStatus(prev => ({ ...prev, [student._id]: 'error' }));
       }
     } catch (error) {
-      setSaveStatus(prev => ({ ...prev, [studentId]: 'error' }));
+      setSaveStatus(prev => ({ ...prev, [student._id]: 'error' }));
+      toast.error('Failed to save');
     }
+  };
+
+  const handleBlurAutoSave = async (student, value) => {
+    if (!canUploadResults) return;
+    const marks = parseFloat(value);
+    if (isNaN(marks) || marks < 0 || marks > 100) return;
+    if (marks === studentScores[student._id] && student.dbResult?.marks === marks) return; // no change
+    await saveRow(student, marks, null);
+  };
+
+  // Paper mode: saves the selected paper when the box is left
+  const handlePaperBlur = async (student) => {
+    if (!canUploadResults || !papers || !activePaper) return;
+    const scores = paperScoresFor(student);
+    const typed = scores[activePaper.name];
+    if (isBlank(typed)) return;
+    if (!validMark(typed, activePaper.maxMarks)) {
+      setSaveStatus(prev => ({ ...prev, [student._id]: 'incomplete' }));
+      return;
+    }
+    if (Number(typed) === Number(savedPaperScores(student)[activePaper.name])) return; // unchanged
+
+    await saveRow(
+      student,
+      roundMark(weightedMark(papers, scores)),
+      paperEntriesFor(papers, scores),
+      paperComplete(papers, scores)
+    );
   };
 
   const handleSubmitAll = async () => {
     if (!canUploadResults) return toast.error('Cannot save. Uploads are currently disabled.');
     setSaving(true);
     const resultsToSave = [];
-    for (const student of filteredStudents) {
-      const score = studentScores[student._id];
-      if (score && score !== '') {
-        const marks = parseFloat(score);
-        if (!isNaN(marks) && marks >= 0 && marks <= 100) {
-          resultsToSave.push({
-            pupilId: student._id, subject: selectedSubject, marks,
-            examType: selectedExamType, examName: selectedExamName,
-            term: selectedTerm, year: new Date().getFullYear(),
-          });
+
+    for (const student of rows) {
+      if (papers) {
+        const scores = paperScoresFor(student);
+        const typed = scores[activePaper.name];
+        if (isBlank(typed) || Number(typed) === Number(savedPaperScores(student)[activePaper.name])) continue;
+        if (!validMark(typed, activePaper.maxMarks)) continue;
+        const assessed = paperComplete(papers, scores);
+        resultsToSave.push({
+          pupilId: student._id, subject: selectedSubject, marks: roundMark(weightedMark(papers, scores)),
+          examType: selectedExamType, examName: selectedExamName,
+          term: selectedTerm, year: new Date().getFullYear(),
+          papers: paperEntriesFor(papers, scores), assessmentMode: 'papers',
+          competencyLevel: assessed ? (getCompetencyFromMarks(roundMark(weightedMark(papers, scores)))?.level || 'Not Assessed') : 'Not Assessed',
+        });
+      } else {
+        const score = studentScores[student._id];
+        if (score && score !== '') {
+          const marks = parseFloat(score);
+          if (!isNaN(marks) && marks >= 0 && marks <= 100) {
+            resultsToSave.push({
+              pupilId: student._id, subject: selectedSubject, marks,
+              examType: selectedExamType, examName: selectedExamName,
+              term: selectedTerm, year: new Date().getFullYear(),
+            });
+          }
         }
       }
     }
+
     if (resultsToSave.length === 0) {
       toast.error('No valid results');
       setSaving(false);
@@ -368,7 +563,9 @@ const UpdateResults = () => {
       if (response.data.success) {
         toast.success('Saved successfully');
         setSaveStatus({});
+        setLocalPaperScores({});
         queryClient.invalidateQueries({ queryKey: scoresKey });
+        queryClient.invalidateQueries({ queryKey: ['admin', 'results-all'] });
       }
     } catch (error) {
       toast.error('Failed to save');
@@ -377,7 +574,7 @@ const UpdateResults = () => {
     }
   };
 
-  /* ---------- Skills CRUD (unchanged write path) ---------- */
+  /* ---------- Skills CRUD ---------- */
   const handleOpenSkillModal = (student, skill = null) => {
     setSkillTargetStudent(student);
     setEditingSkill(skill);
@@ -452,20 +649,21 @@ const UpdateResults = () => {
   /* ---------- Reset ---------- */
   const resetFilters = () => {
     setSelectedClass(''); setSelectedStream(''); setSelectedTerm('');
-    setSelectedExamType(''); setSelectedExamName(''); setSelectedSubject('');
-    setSearchTerm(''); setStudentScores({}); setSelectedExam(null);
+    setSelectedExamType(''); setSelectedExamName(''); setSelectedSubject(''); setSelectedPaper('');
+    setSearchTerm(''); setStudentScores({}); setLocalPaperScores({}); setSelectedExam(null);
     setCanUploadResults(false); setSaveStatus({}); setSkillsData({}); setExamNotStarted(false);
     toast.success('Filters reset');
   };
 
   const handleRefreshAll = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'results-config'] });
+    queryClient.invalidateQueries({ queryKey: ['admin', 'results-all'] });
     if (scoresEnabled) queryClient.invalidateQueries({ queryKey: scoresKey });
     if (skillsEnabled) queryClient.invalidateQueries({ queryKey: skillsKey });
     toast.success('Refreshed');
   }, [queryClient, scoresKey, skillsKey, scoresEnabled, skillsEnabled]);
 
-  /* ---------- Helpers (unchanged) ---------- */
+  /* ---------- Helpers ---------- */
   const competencyLevels = [
     { level: 'Exceeding Expectation (EE)', minScore: 80, maxScore: 100, color: 'bg-purple-100 text-purple-800' },
     { level: 'Meeting Expectation (ME)', minScore: 60, maxScore: 79, color: 'bg-green-100 text-green-800' },
@@ -474,24 +672,21 @@ const UpdateResults = () => {
     { level: 'Well Below Expectation (WBE)', minScore: 0, maxScore: 19, color: 'bg-red-100 text-red-800' },
   ];
 
+  // A band covers its min up to (not including) max + 1, so 79.5 counts in 60–79
   const getCompetencyFromMarks = (marks) => {
     if (marks === null || marks === undefined || marks === '') return null;
     const score = parseFloat(marks);
     if (isNaN(score)) return null;
+    const inBand = (min, max) => score >= min && score < max + 1;
     if (customGrading.isCustom && customGrading.rules.length > 0) {
       const sorted = [...customGrading.rules].sort((a, b) => b.maxScore - a.maxScore);
-      const match = sorted.find(r => score >= r.minScore && score <= r.maxScore);
+      const match = sorted.find(r => inBand(r.minScore, r.maxScore));
       if (match) {
         return { level: match.grade, color: 'bg-gray-100 text-gray-800', description: match.description };
       }
       return null;
     }
-    return competencyLevels.find(l => score >= l.minScore && score <= l.maxScore);
-  };
-
-  const classHasMultipleStreams = (className) => {
-    const classData = schoolInfo.classes?.find(c => c.name === className);
-    return classData?.streams && classData.streams.length > 1;
+    return competencyLevels.find(l => inBand(l.minScore, l.maxScore));
   };
 
   const getSubjectGridCols = () =>
@@ -503,8 +698,6 @@ const UpdateResults = () => {
     deviceInfo.isMobile ? 'grid-cols-1'
       : deviceInfo.isTablet ? 'grid-cols-2'
         : 'grid-cols-2 md:grid-cols-3 lg:grid-cols-5';
-
-  const availableSubjects = subjectConfig.subjects || [];
 
   /* ---------- Loading / error ---------- */
   if (configLoading && !slowNet) {
@@ -534,6 +727,22 @@ const UpdateResults = () => {
       </Layout>
     );
   }
+
+  /* ---------- Save / Reset placement ---------- */
+  // The results table is on screen once class, subject and exam are chosen
+  const showResultsCard = !!(selectedClass && selectedSubject && selectedExamName);
+
+  // Reset sits at the top (in the results table header). Where that header is not on screen
+  // (Skills tab, or before the table appears) it sits in the filter card heading instead,
+  // so it is always reachable.
+  const resetButton = (sizeCls) => (
+    <button
+      onClick={resetFilters}
+      className={`bg-gray-500 hover:bg-gray-600 text-white rounded-lg ${sizeCls}`}
+    >
+      RESET FILTERS
+    </button>
+  );
 
   /* ---------- Render ---------- */
   return (
@@ -605,15 +814,20 @@ const UpdateResults = () => {
               </div>
             )}
 
-            <div className={`bg-white rounded-lg shadow-md ${responsive.cardPadding} mb-4`}>
-              <h2 className={`${responsive.headingSize} font-bold text-gray-800 mb-3 flex items-center gap-2`}>
-                <FiFilter className="text-green-600" /> Select Criteria
-              </h2>
+            <div className={`bg-white rounded-xl shadow-md ${responsive.cardPadding} mb-4`}>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className={`${responsive.headingSize} font-bold text-gray-800 flex items-center gap-2`}>
+                  <FiFilter className="text-green-600" /> Select Criteria
+                </h2>
+                {!showResultsCard && resetButton('px-3 py-1 text-xs whitespace-nowrap')}
+              </div>
               <div className={`grid ${getFilterGridCols()} ${responsive.gridGap}`}>
                 <select value={selectedClass} onChange={(e) => setSelectedClass(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                   <option value="">Select Class</option>
                   {availableClasses.map(cls => <option key={cls} value={cls}>{cls}</option>)}
                 </select>
+
+                {/* Stream ONLY shows if the class has more than one stream */}
                 {selectedClass && classHasMultipleStreams(selectedClass) && (
                   <select value={selectedStream} onChange={(e) => setSelectedStream(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                     <option value="">Stream</option>
@@ -621,9 +835,10 @@ const UpdateResults = () => {
                     {availableStreams.map(stream => <option key={stream} value={stream}>{stream}</option>)}
                   </select>
                 )}
+
                 <select value={selectedTerm} onChange={(e) => setSelectedTerm(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                   <option value="">Term</option>
-                  {['Term 1', 'Term 2', 'Term 3'].map(term => <option key={term} value={term}>{term}</option>)}
+                  {TERMS.map(term => <option key={term} value={term}>{term}</option>)}
                 </select>
                 <select value={selectedExamType} onChange={(e) => setSelectedExamType(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                   <option value="">Exam Type</option>
@@ -631,13 +846,15 @@ const UpdateResults = () => {
                 </select>
                 <select value={selectedExamName} onChange={(e) => setSelectedExamName(e.target.value)} className={`input-field ${responsive.textSize} py-2`} disabled={!selectedExamType}>
                   <option value="">{!selectedExamType ? 'Select type first' : 'Exam Name'}</option>
-                  {availableExamNames.map(name => <option key={name} value={name}>{name}</option>)}
+                  {exams.filter(e => e.type === selectedExamType && e.term === selectedTerm).map(e => (
+                    <option key={e.title} value={e.title}>{e.title}</option>
+                  ))}
                 </select>
               </div>
             </div>
 
             {selectedClass && selectedExamName && selectedExamType && selectedTerm && (
-              <div className={`bg-white rounded-lg shadow-md ${responsive.cardPadding} mb-4`}>
+              <div className={`bg-white rounded-xl shadow-md ${responsive.cardPadding} mb-4`}>
                 <h2 className={`${responsive.headingSize} font-bold text-gray-800 mb-3 flex items-center gap-2`}>
                   <FiBookOpen className="text-blue-600" /> Select Subject
                 </h2>
@@ -645,7 +862,7 @@ const UpdateResults = () => {
                   {availableSubjects.map(subject => (
                     <button
                       key={subject}
-                      onClick={() => setSelectedSubject(subject)}
+                      onClick={() => { setSelectedSubject(subject); setSelectedPaper(''); }}
                       className={`px-3 py-2 rounded-lg text-left transition-all ${
                         selectedSubject === subject
                           ? 'bg-green-600 text-white shadow-md'
@@ -656,10 +873,38 @@ const UpdateResults = () => {
                     </button>
                   ))}
                 </div>
+
+                {/* Paper filter: appears after the subject when it has more than one paper */}
+                {selectedSubject && papers && papers.length > 1 && (
+                  <div className="mt-4 pt-4 border-t border-gray-200">
+                    <h3 className={`${responsive.textSize} font-semibold text-cyan-800 mb-2 flex items-center gap-2`}>
+                      <FiLayers className="text-cyan-600" /> Select the paper to upload
+                    </h3>
+                    <div className={`grid ${deviceInfo.isMobile ? 'grid-cols-1' : 'grid-cols-2 md:grid-cols-3'} gap-2`}>
+                      {papers.map(pp => {
+                        const isChosen = pp.name === activePaper?.name;
+                        return (
+                          <button
+                            key={pp.name}
+                            onClick={() => setSelectedPaper(pp.name)}
+                            className={`px-3 py-2 rounded-lg text-left border transition-all ${
+                              isChosen ? 'bg-cyan-600 border-cyan-600 text-white shadow-md' : 'bg-white border-gray-300 text-gray-700 hover:bg-cyan-50'
+                            }`}
+                          >
+                            <span className="block text-sm font-semibold">{pp.name}</span>
+                            <span className={`block text-[11px] ${isChosen ? 'text-cyan-100' : 'text-gray-500'}`}>
+                              out of {pp.maxMarks} · {pp.weight}% · {paperProgress[pp.name] || 0}/{rows.length} entered
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {selectedClass && selectedSubject && selectedExamName && (
+            {showResultsCard && (
               <div className="bg-white rounded-lg shadow-md overflow-hidden">
                 <div className={`${deviceInfo.isMobile ? 'p-2' : 'p-3'} bg-gray-50 border-b flex ${deviceInfo.isMobile ? 'flex-col gap-2' : 'justify-between items-center'}`}>
                   <div className={`flex ${deviceInfo.isMobile ? 'flex-col gap-2 w-full' : 'items-center gap-3'}`}>
@@ -675,18 +920,20 @@ const UpdateResults = () => {
                       />
                     </div>
                   </div>
-                  {canUploadResults && (
-                    <button
-                      onClick={handleSubmitAll}
-                      disabled={saving}
-                      className={`bg-green-600 hover:bg-green-700 text-white rounded-lg flex items-center gap-2 disabled:opacity-50 ${
-                        deviceInfo.isMobile ? 'w-full justify-center px-3 py-2 text-sm' : 'px-4 py-1.5 text-sm'
-                      }`}
-                    >
-                      <FiSave className="w-3 h-3" /> {saving ? 'SAVING...' : 'SAVE ALL'}
-                    </button>
-                  )}
+                  {resetButton(deviceInfo.isMobile ? 'w-full px-3 py-2 text-sm' : 'px-4 py-1.5 text-sm')}
                 </div>
+
+                {/* Papers banner */}
+                {papers ? (
+                  <div className="px-3 py-2 bg-cyan-50 border-b border-cyan-100 text-xs text-cyan-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-semibold">Uploading: {activePaper?.name}</span>
+                    <span className="text-cyan-700">out of {activePaper?.maxMarks} · {activePaper?.weight}% of final</span>
+                  </div>
+                ) : examForMarks && marksPlan.mode === 'papers' && (
+                  <div className="px-3 py-2 bg-gray-50 border-b text-xs text-gray-600">
+                    {selectedSubject} has one paper in this exam: enter one mark out of 100.
+                  </div>
+                )}
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
@@ -694,46 +941,84 @@ const UpdateResults = () => {
                       <tr>
                         <th className={`${responsive.tablePadding} text-left text-xs font-medium text-gray-500`}>Student Name</th>
                         <th className={`${responsive.tablePadding} text-left text-xs font-medium text-gray-500`}>Adm</th>
-                        <th className={`${responsive.tablePadding} text-center text-xs font-medium text-gray-500`}>Score (%)</th>
-                        <th className={`${responsive.tablePadding} text-left text-xs font-medium text-gray-500`}>Competency</th>
+                        {papers ? (
+                          <>
+                            {/* Only the paper chosen above is shown, plus the Final /100 */}
+                            {activePaper && (
+                              <th className={`${responsive.tablePadding} text-center text-xs font-medium whitespace-nowrap text-cyan-800 bg-cyan-50`}>
+                                {activePaper.name}
+                                <span className="block text-[10px] font-normal text-gray-400">out of {activePaper.maxMarks} · {activePaper.weight}%</span>
+                              </th>
+                            )}
+                            <th className={`${responsive.tablePadding} text-center text-xs font-medium text-gray-500 w-28`}>Final /100</th>
+                          </>
+                        ) : (
+                          <th className={`${responsive.tablePadding} text-center text-xs font-medium text-gray-500`}>Score (%)</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200">
-                      {filteredStudents.map((student) => {
-                        const score = studentScores[student._id] || '';
-                        const competency = getCompetencyFromMarks(score);
+                      {rows.map((student) => {
+                        const mark = markFor(student);
                         const status = saveStatus[student._id];
+                        const statusIcon = (
+                          <div className="absolute -right-5 top-1/2 transform -translate-y-1/2 flex items-center justify-center w-4 h-4">
+                            {status === 'saving' && <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-gray-400" />}
+                            {status === 'saved' && <FiCheck className="text-green-500 w-4 h-4 font-bold" />}
+                            {status === 'error' && <FiAlertCircle className="text-red-500 w-4 h-4" />}
+                            {status === 'incomplete' && (
+                              <span title="Enter a valid mark for this paper"><FiClock className="text-amber-500 w-4 h-4" /></span>
+                            )}
+                          </div>
+                        );
+                        const inputCls = `px-2 py-1 text-center text-sm border border-gray-300 rounded-lg ${!canUploadResults ? 'bg-gray-100 cursor-not-allowed text-gray-500' : ''}`;
+                        const scores = papers ? paperScoresFor(student) : null;
+
                         return (
                           <tr key={student._id} className="hover:bg-gray-50">
                             <td className={`${responsive.tablePadding} text-xs font-medium text-gray-800`}>{student.name}</td>
                             <td className={`${responsive.tablePadding} text-xs text-gray-600`}>{student.admNo}</td>
-                            <td className={`${responsive.tablePadding} text-center`}>
-                              <div className="relative inline-flex items-center justify-center">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max="100"
-                                  value={score}
-                                  onChange={(e) => handleScoreChange(student._id, e.target.value)}
-                                  onBlur={(e) => handleBlurAutoSave(student._id, e.target.value)}
-                                  className={`${deviceInfo.isMobile ? 'w-16 text-base' : 'w-24'} px-2 py-1 text-center text-sm border border-gray-300 rounded-lg`}
-                                  placeholder="-"
-                                  disabled={!canUploadResults}
-                                />
-                                <div className="absolute -right-5 top-1/2 transform -translate-y-1/2 flex items-center justify-center w-4 h-4">
-                                  {status === 'saving' && <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-gray-400" />}
-                                  {status === 'saved' && <FiCheck className="text-green-500 w-4 h-4 font-bold" />}
-                                  {status === 'error' && <FiAlertCircle className="text-red-500 w-4 h-4" />}
+                            {papers ? (
+                              <>
+                                {/* Only the chosen paper is shown and typed in; the Final /100 is worked out from all papers. */}
+                                {activePaper && (
+                                  <td className={`${responsive.tablePadding} text-center bg-cyan-50/50`}>
+                                    <input
+                                      type="number" min="0" max={activePaper.maxMarks} step="any"
+                                      value={scores[activePaper.name] ?? ''}
+                                      onChange={(e) => handlePaperChange(student._id, activePaper, e.target.value)}
+                                      onBlur={() => handlePaperBlur(student)}
+                                      aria-label={`${student.name} ${activePaper.name}`}
+                                      className={`w-20 ${inputCls}`}
+                                      placeholder="-"
+                                      disabled={!canUploadResults}
+                                    />
+                                  </td>
+                                )}
+                                <td className={`${responsive.tablePadding} text-center`}>
+                                  <div className="relative inline-flex items-center justify-center">
+                                    <span className={`text-sm font-bold ${mark === null ? 'text-gray-300' : 'text-gray-800'}`}>{mark === null ? '—' : mark}</span>
+                                    {statusIcon}
+                                  </div>
+                                </td>
+                              </>
+                            ) : (
+                              <td className={`${responsive.tablePadding} text-center`}>
+                                <div className="relative inline-flex items-center justify-center">
+                                  <input
+                                    type="number" min="0" max="100" step="1"
+                                    value={studentScores[student._id] ?? ''}
+                                    onChange={(e) => handleScoreChange(student._id, e.target.value)}
+                                    onBlur={(e) => handleBlurAutoSave(student, e.target.value)}
+                                    aria-label={`${student.name} score`}
+                                    className={`w-24 ${inputCls}`}
+                                    placeholder="-"
+                                    disabled={!canUploadResults}
+                                  />
+                                  {statusIcon}
                                 </div>
-                              </div>
-                            </td>
-                            <td className={`${responsive.tablePadding} text-xs`}>
-                              {competency ? (
-                                <span className="px-2 py-0.5 text-xs rounded-full border border-gray-300 font-medium">{competency.level}</span>
-                              ) : (
-                                <span className="text-gray-400 text-xs">-</span>
-                              )}
-                            </td>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -748,10 +1033,13 @@ const UpdateResults = () => {
         {/* ======================= SKILLS TAB ======================= */}
         {activeTab === 'skills' && (
           <>
-            <div className={`bg-white rounded-lg shadow-md ${responsive.cardPadding} mb-4`}>
-              <h2 className={`${responsive.headingSize} font-bold text-gray-800 mb-3 flex items-center gap-2`}>
-                <FiFilter className="text-purple-600" /> Select Class & Term to Manage Skills
-              </h2>
+            <div className={`bg-white rounded-xl shadow-md ${responsive.cardPadding} mb-4`}>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className={`${responsive.headingSize} font-bold text-gray-800 flex items-center gap-2`}>
+                  <FiFilter className="text-purple-600" /> Select Class & Term to Manage Skills
+                </h2>
+                {resetButton('px-3 py-1 text-xs whitespace-nowrap')}
+              </div>
               <div className={`grid ${getFilterGridCols()} ${responsive.gridGap}`}>
                 <select value={selectedClass} onChange={(e) => setSelectedClass(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                   <option value="">Select Class</option>
@@ -766,7 +1054,7 @@ const UpdateResults = () => {
                 )}
                 <select value={selectedTerm} onChange={(e) => setSelectedTerm(e.target.value)} className={`input-field ${responsive.textSize} py-2`}>
                   <option value="">Term</option>
-                  {['Term 1', 'Term 2', 'Term 3'].map(term => <option key={term} value={term}>{term}</option>)}
+                  {TERMS.map(term => <option key={term} value={term}>{term}</option>)}
                 </select>
               </div>
             </div>
@@ -822,18 +1110,10 @@ const UpdateResults = () => {
                                         {sk.recordedByName || 'Admin/Teacher'}
                                       </div>
                                       <div className="hidden group-hover:flex items-center gap-1 ml-2 absolute right-1 top-1 bg-purple-50 rounded pl-1">
-                                        <button
-                                          onClick={() => handleOpenSkillModal(student, sk)}
-                                          className="text-blue-600 hover:text-blue-800 p-0.5"
-                                          title="Edit"
-                                        >
+                                        <button onClick={() => handleOpenSkillModal(student, sk)} className="text-blue-600 hover:text-blue-800 p-0.5" title="Edit">
                                           <FiEdit2 className="w-3 h-3" />
                                         </button>
-                                        <button
-                                          onClick={() => handleDeleteSkill(student._id, sk._id)}
-                                          className="text-red-600 hover:text-red-800 p-0.5"
-                                          title="Delete"
-                                        >
+                                        <button onClick={() => handleDeleteSkill(student._id, sk._id)} className="text-red-600 hover:text-red-800 p-0.5" title="Delete">
                                           <FiTrash2 className="w-3 h-3" />
                                         </button>
                                       </div>
@@ -861,15 +1141,20 @@ const UpdateResults = () => {
           </>
         )}
 
-        {/* Reset */}
-        <div className={`mt-4 flex ${deviceInfo.isMobile ? 'justify-center' : 'justify-end'}`}>
-          <button
-            onClick={resetFilters}
-            className={`bg-gray-500 hover:bg-gray-600 text-white rounded-lg ${deviceInfo.isMobile ? 'w-full px-4 py-2.5 text-sm' : 'px-4 py-2 text-sm'}`}
-          >
-            RESET FILTERS
-          </button>
-        </div>
+        {/* Save (bottom of the Academic tab, below the results table) */}
+        {activeTab === 'academic' && showResultsCard && canUploadResults && (
+          <div className={`mt-4 flex ${deviceInfo.isMobile ? 'justify-center' : 'justify-end'}`}>
+            <button
+              onClick={handleSubmitAll}
+              disabled={saving}
+              className={`bg-green-600 hover:bg-green-700 text-white rounded-lg flex items-center justify-center gap-2 disabled:opacity-50 ${
+                deviceInfo.isMobile ? 'w-full px-4 py-2.5 text-sm' : 'px-4 py-2 text-sm'
+              }`}
+            >
+              <FiSave className="w-3 h-3" /> {saving ? 'SAVING...' : papers ? `SAVE ${activePaper?.name?.toUpperCase() || 'PAPER'}` : 'SAVE ALL'}
+            </button>
+          </div>
+        )}
 
         {/* SKILL FORM MODAL */}
         {showSkillModal && (
@@ -938,40 +1223,19 @@ const UpdateResults = () => {
               </div>
 
               <div className="flex gap-2 mt-5">
-                <button onClick={() => setShowSkillModal(false)} className="flex-1 bg-gray-200 text-gray-700 py-2 rounded-lg text-sm">
+                <button
+                  onClick={() => setShowSkillModal(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 py-2 rounded-lg text-sm"
+                >
                   Cancel
                 </button>
-                <button onClick={handleSaveSkill} className="flex-1 bg-purple-600 text-white py-2 rounded-lg text-sm hover:bg-purple-700">
+                <button
+                  onClick={handleSaveSkill}
+                  className="flex-1 bg-purple-600 text-white py-2 rounded-lg text-sm hover:bg-purple-700"
+                >
                   {editingSkill ? 'Update' : 'Add'}
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* Competency Guide */}
-        {activeTab === 'academic' && (
-          <div className={`mt-4 bg-white rounded-lg shadow-md ${deviceInfo.isMobile ? 'p-2' : 'p-3'}`}>
-            <h3 className={`${deviceInfo.isMobile ? 'text-xs' : 'text-sm'} font-semibold text-gray-700 mb-2`}>
-              {customGrading.isCustom ? 'School Custom Grading Levels' : 'CBE Competency Levels'}
-            </h3>
-            <div className={`grid ${deviceInfo.isMobile ? 'grid-cols-2 gap-1' : 'grid-cols-5 gap-2'}`}>
-              {(customGrading.isCustom && customGrading.rules.length > 0
-                ? customGrading.rules.map(r => ({ level: r.grade, color: r.color, minScore: r.minScore, maxScore: r.maxScore }))
-                : competencyLevels
-              ).map((level, i) => (
-                <div key={i} className="text-center">
-                  <span
-                    className="px-2 py-0.5 text-xs rounded-full border"
-                    style={{ color: level.color || '#333', borderColor: level.color || '#333' }}
-                  >
-                    {level.level}
-                  </span>
-                  <p className={`${deviceInfo.isMobile ? 'text-[10px]' : 'text-xs'} text-gray-500 mt-1`}>
-                    {level.minScore}-{level.maxScore}%
-                  </p>
-                </div>
-              ))}
             </div>
           </div>
         )}

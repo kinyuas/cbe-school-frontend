@@ -15,7 +15,7 @@ import Pupils from './components/admin/Pupils';
 import Teachers from './components/admin/Teachers';
 import EventsExams from './components/admin/EventsExams';
 import TransferredAlumni from './components/admin/TransferredAlumni';
-import ModifyResults from './components/admin/ModifyResults';
+import ModifyRecords from './components/admin/ModifyRecords';
 import Reports from './components/admin/Reports';
 import SchoolSettings from './components/admin/SchoolSettings';
 
@@ -36,6 +36,8 @@ import BursarDashboard from './components/bursar/BursarDashboard';
 import BursarPayments from './components/bursar/BursarPayments';
 import BursarClassFees from './components/bursar/BursarClassFees';
 import BursarReports from './components/bursar/BursarReports';
+// 🆕 M-PESA Configuration page
+import MpesaSettings from './components/bursar/MpesaSettings';
 
 // Super Admin Components
 import SuperAdminLogin from './pages/SuperAdmin/SuperAdminLogin';
@@ -103,7 +105,7 @@ function App() {
               <Route path="transferred-alumni" element={<TransferredAlumni />} />
               <Route path="transferred-learners" element={<Navigate to="/admin/transferred-alumni" replace />} />
               <Route path="alumni" element={<Navigate to="/admin/transferred-alumni?tab=alumni" replace />} />
-              <Route path="modify-results" element={<ModifyResults />} />
+              <Route path="modify-results" element={<ModifyRecords />} />
               <Route path="reports" element={<Reports />} />
               <Route path="settings" element={<SchoolSettings />} />
             </Route>
@@ -127,6 +129,8 @@ function App() {
                 <Route path="payments" element={<BursarPayments />} />
                 <Route path="class-fees" element={<BursarClassFees />} />
                 <Route path="reports" element={<BursarReports />} />
+                {/* 🆕 M-PESA Configuration */}
+                <Route path="mpesa-settings" element={<MpesaSettings />} />
                 <Route index element={<Navigate to="/bursar/dashboard" replace />} />
               </Route>
             </Route>

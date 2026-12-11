@@ -1,16 +1,37 @@
 // src/components/teacher/PupilHub.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import Layout from '../common/Layout';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  FiFileText, FiVideo, FiPlus, FiTrash2, FiUploadCloud,
-  FiCheckCircle, FiBookOpen, FiLink, FiLoader, FiMessageSquare,
-  FiUser, FiExternalLink, FiDownload
+  FiFileText, FiPlus, FiTrash2, FiUploadCloud,
+  FiCheckCircle, FiBookOpen, FiLoader, FiMessageSquare,
+  FiExternalLink, FiRefreshCw, FiWifiOff, FiAlertCircle
 } from 'react-icons/fi';
+import { useAuth } from '../../context/AuthContext';
 import { useDeviceDetection, useResponsiveClasses } from '../../hooks/useDeviceDetection';
+import { classSubjects } from '../../utils/curriculum';
 
-const CBE_SUBJECTS_MAP = {
+// ===== CLASS ORDER (same as Modify Records / Update Class Results) =====
+const CLASS_ORDER = [
+  'Play Group', 'Pre-Primary 1', 'Pre-Primary 2',
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'
+];
+
+// Shown only while School Settings has no classes set up yet (as on Update Class Results)
+const DEFAULT_CLASSES = [
+  'Play Group', 'Pre-Primary 1', 'Pre-Primary 2', 'Grade 1', 'Grade 2', 'Grade 3',
+  'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9'
+];
+
+// Used only for classes that have no subject set-up yet
+// (School Settings → Subjects & papers holds each class's subjects)
+const CBE_SUBJECTS_BY_GRADE = {
+  'Play Group': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
+  'Pre-Primary 1': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
+  'Pre-Primary 2': ['Language', 'Mathematical', 'Environmental', 'Psychomotor', 'Creative'],
   'Grade 1': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
   'Grade 2': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
   'Grade 3': ['English', 'Kiswahili', 'Mathematics', 'Environmental Activities', 'Hygiene and Nutrition', 'Religious Education', 'Creative Arts'],
@@ -20,22 +41,125 @@ const CBE_SUBJECTS_MAP = {
   'Grade 7': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
   'Grade 8': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
   'Grade 9': ['English', 'Kiswahili', 'Mathematics', 'Integrated Science', 'Health Education', 'Pre-Technical Studies', 'Social Studies', 'Religious Education', 'Creative Arts and Sports', 'Business Studies', 'Agriculture', 'Computer Science'],
+  'Grade 10': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
+  'Grade 11': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
+  'Grade 12': ['English', 'Kiswahili', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History', 'Geography', 'Religious Education', 'Business Studies', 'Computer Studies', 'Agriculture'],
 };
 
+// For a class with neither a School Settings subject set-up nor a CBE list (this hub's old default)
+const GENERIC_SUBJECTS = ['English', 'Kiswahili', 'Mathematics', 'Science'];
+
+/* ============================================================
+   Cache settings (same React Query approach as the other teacher and admin pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+const EMPTY_SCHOOL = { name: '', classes: [], streams: [] };
+
+// Cache entries are keyed by the signed-in user, so one account never
+// sees another account's saved data on a shared phone or computer.
+const hubKey = (scope, what) => ['teacher', 'hub', scope, what];
+
+// On very slow (2G) connections: load once, then refetch only on Refresh
+// or after a change, instead of on every visit / window focus.
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+  placeholderData: (prev) => prev,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+const oldest = (...stamps) => {
+  const s = stamps.filter(Boolean);
+  return s.length ? Math.min(...s) : 0;
+};
+
+const classRank = (name) => (CLASS_ORDER.indexOf(name) !== -1 ? CLASS_ORDER.indexOf(name) : 999);
+const sortByClassOrder = (classes) => [...classes].sort((a, b) => classRank(a) - classRank(b));
+
+// The subjects offered for a class, worked out the same way as Modify Records / Update Class Results:
+// the subjects set up for the class in School Settings (the CBE list if none yet), plus any subject
+// this class already has published work in, so nothing already published drops out of the list.
+const subjectsForClass = (schoolInfo, className, publishedWork) => {
+  if (!className) return [];
+  const configured = (classSubjects(schoolInfo || EMPTY_SCHOOL, className) || []).map((s) => s?.name);
+  const baseSubjects = configured.filter(Boolean).length
+    ? configured.filter(Boolean)
+    : (CBE_SUBJECTS_BY_GRADE[className] || GENERIC_SUBJECTS);
+  const used = publishedWork.filter((w) => w.class === className).map((w) => w.subject);
+  const extras = [...new Set(used)].filter((s) => s && !baseSubjects.includes(s)).sort();
+  return [...new Set([...baseSubjects, ...extras])].filter(Boolean);
+};
+
+/* ============================================================
+   Fetchers — the same requests as before. They throw on network / server
+   trouble, so React Query keeps the last good copy on screen.
+   ============================================================ */
+const fetchSchoolSettings = async () => {
+  const res = await api.get('/school/settings');
+  if (!(res.data?.success && res.data?.data)) throw new Error(res.data?.message || 'Failed to load school settings');
+  return res.data.data;
+};
+
+// A route that answers with a client error (not set up, no access) counts as "nothing yet", as before
+const fetchHubList = (url) => async () => {
+  try {
+    const res = await api.get(url);
+    return res.data?.data || [];
+  } catch (err) {
+    if (isTransient(err)) throw err; // keep the saved copy
+    return [];
+  }
+};
+
+/* ---------- Small status UI ---------- */
+const SavedDataNotice = ({ offline, savedAt }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-2 text-sm flex items-center gap-2 mb-4">
+    <FiWifiOff className="w-4 h-4 flex-shrink-0" />
+    <span>
+      {`${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. Changes can't be saved until you're back online.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, onRetry }) => (
+  <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 mb-4 text-center">
+    {offline
+      ? <FiWifiOff className="w-8 h-8 mx-auto text-amber-500 mb-2" />
+      : <FiAlertCircle className="w-8 h-8 mx-auto text-red-500 mb-2" />}
+    <h3 className="font-bold text-gray-800 mb-1">{offline ? "You're offline" : "Couldn't load your school's classes"}</h3>
+    <p className="text-sm text-gray-500 mb-3">
+      {offline
+        ? 'There is no saved copy of the classes and subjects yet. Connect to the internet, then try again.'
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+      Try again
+    </button>
+  </div>
+);
+
 export default function PupilHub() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const scope = String(user?._id || user?.id || user?.email || 'guest');
+
   const deviceInfo = useDeviceDetection();
   const responsive = useResponsiveClasses(deviceInfo);
 
+  /* ---------- Slow-network gate ---------- */
+  const slowNet = !!deviceInfo.isLowEnd && ['slow-2g', '2g'].includes(deviceInfo.networkType);
+
   const [activeTab, setActiveTab] = useState('assignments');
-  const [classes, setClasses] = useState([]);
-  const [availableSubjects, setAvailableSubjects] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-
-  const [existingAssignments, setExistingAssignments] = useState([]);
-  const [existingResources, setExistingResources] = useState([]);
-  const [pupils, setPupils] = useState([]);
 
   const [form, setForm] = useState({
     title: '', subject: '', class: '', type: 'assignment',
@@ -51,51 +175,131 @@ export default function PupilHub() {
     pupilId: '', subject: '', comment: ''
   });
 
-  useEffect(() => {
-    fetchSetupData();
-    fetchLists();
-  }, []);
+  /* ---------- Cached data: all requests start together, and the page never waits for them ---------- */
+  // On a normal connection everything loads in parallel at once. On 2G only what is on screen loads.
+  const wants = (tab) => !slowNet || activeTab === tab;
 
-  const fetchSetupData = async () => {
-    try {
-      const [schoolRes, pupilsRes] = await Promise.all([
-        api.get('/school/settings'),
-        api.get('/teacher-hub/my-students').catch(() => ({ data: { data: [] } }))
-      ]);
-      if (schoolRes.data?.success) {
-        const activeClasses = (schoolRes.data.data.classes || []).filter(c => c.isActive !== false).map(c => c.name);
-        setClasses(activeClasses);
-      }
-      if (pupilsRes.data?.data) setPupils(pupilsRes.data.data);
-    } catch (e) { console.error(e); }
-    finally { setLoading(false); }
+  const settingsKey = hubKey(scope, 'school-settings');
+  const assignmentsKey = hubKey(scope, 'assignments');
+  const resourcesKey = hubKey(scope, 'resources');
+  const pupilsKey = hubKey(scope, 'my-students');
+
+  const settingsQuery = useQuery({
+    queryKey: settingsKey,
+    queryFn: fetchSchoolSettings,
+    ...cacheOptions(slowNet),
+  });
+  const assignmentsQuery = useQuery({
+    queryKey: assignmentsKey,
+    queryFn: fetchHubList('/teacher-hub/assignments'),
+    enabled: wants('assignments'),
+    ...cacheOptions(slowNet),
+  });
+  const resourcesQuery = useQuery({
+    queryKey: resourcesKey,
+    queryFn: fetchHubList('/teacher-hub/resources'),
+    enabled: wants('resources'),
+    ...cacheOptions(slowNet),
+  });
+  const pupilsQuery = useQuery({
+    queryKey: pupilsKey,
+    queryFn: fetchHubList('/teacher-hub/my-students'),
+    enabled: wants('feedback'),
+    ...cacheOptions(slowNet),
+  });
+
+  const schoolInfo = settingsQuery.data ?? null;
+  const existingAssignments = assignmentsQuery.data ?? EMPTY_LIST;
+  const existingResources = resourcesQuery.data ?? EMPTY_LIST;
+  const pupils = pupilsQuery.data ?? EMPTY_LIST;
+
+  const allQueries = [settingsQuery, assignmentsQuery, resourcesQuery, pupilsQuery];
+  const refreshing = allQueries.some((q) => q.isFetching);
+  const offline = allQueries.some((q) => q.isPaused) || isOffline();
+  const classesUnavailable = settingsQuery.data === undefined && (settingsQuery.isError || settingsQuery.isPaused);
+  const showSavedNotice = !classesUnavailable && allQueries.some((q) => q.isError || q.isPaused);
+  const savedAt = oldest(...allQueries.filter((q) => q.data !== undefined).map((q) => q.dataUpdatedAt));
+  const listUnavailable = (q) => q.data === undefined && (q.isError || q.isPaused);
+
+  /* ---------- Classes and subjects (set up in School Settings, as on the results pages) ---------- */
+  const classes = useMemo(() => {
+    const active = sortByClassOrder((schoolInfo?.classes || []).filter((c) => c.isActive !== false).map((c) => c.name));
+    if (active.length || !schoolInfo) return active;
+    return sortByClassOrder(DEFAULT_CLASSES);
+  }, [schoolInfo]);
+
+  const publishedWork = useMemo(
+    () => [...existingAssignments, ...existingResources],
+    [existingAssignments, existingResources]
+  );
+  const assignmentSubjects = useMemo(
+    () => subjectsForClass(schoolInfo, form.class, publishedWork),
+    [schoolInfo, form.class, publishedWork]
+  );
+  const resourceSubjects = useMemo(
+    () => subjectsForClass(schoolInfo, resourceForm.class, publishedWork),
+    [schoolInfo, resourceForm.class, publishedWork]
+  );
+
+  // Feedback subject: still free text, with the chosen pupil's class subjects offered as suggestions
+  const feedbackPupil = pupils.find((p) => p._id === feedbackForm.pupilId);
+  const feedbackSubjects = useMemo(
+    () => subjectsForClass(schoolInfo, feedbackPupil?.class, publishedWork),
+    [schoolInfo, feedbackPupil?.class, publishedWork]
+  );
+
+  const classesLoading = settingsQuery.isLoading;
+  const classPlaceholder = classesLoading ? 'Loading classes…' : 'Select Class';
+
+  /* ---------- Refresh / retry ---------- */
+  const handleRefresh = async () => {
+    if (isOffline()) {
+      toast.error("You're offline — showing saved data");
+      return;
+    }
+    const active = [
+      settingsQuery,
+      ...[['assignments', assignmentsQuery], ['resources', resourcesQuery], ['feedback', pupilsQuery]]
+        .filter(([tab]) => wants(tab))
+        .map(([, q]) => q),
+    ];
+    const outcomes = await Promise.all(active.map((q) => q.refetch()));
+    if (outcomes.some((r) => r.isError)) toast.error('Could not refresh — showing last saved data');
+    else toast.success('Refreshed');
   };
 
-  const fetchLists = async () => {
-    try {
-      const [aRes, rRes] = await Promise.all([
-        api.get('/teacher-hub/assignments').catch(() => ({ data: { data: [] } })),
-        api.get('/teacher-hub/resources').catch(() => ({ data: { data: [] } }))
-      ]);
-      setExistingAssignments(aRes.data.data || []);
-      setExistingResources(rRes.data.data || []);
-    } catch (e) { console.error(e); }
+  const handleRetry = () => {
+    settingsQuery.refetch();
+  };
+
+  /* ---------- Changes ---------- */
+  // A saved item shows at once, then the list is re-read to match the server
+  const addToList = (key, saved) => {
+    if (saved && typeof saved === 'object' && saved._id) {
+      queryClient.setQueryData(key, (old) => [saved, ...(old || []).filter((x) => x._id !== saved._id)]);
+    }
+    queryClient.invalidateQueries({ queryKey: key });
   };
 
   const handleDelete = async (type, id) => {
     if (!window.confirm(`Are you sure you want to delete this ${type}?`)) return;
+    if (isOffline()) {
+      toast.error("You're offline — nothing was deleted. Reconnect and try again.");
+      return;
+    }
     try {
       await api.delete(`/teacher-hub/${type}/${id}`);
       toast.success(`${type === 'assignments' ? 'Assignment' : 'Resource'} deleted`);
-      fetchLists();
+      const key = type === 'assignments' ? assignmentsKey : resourcesKey;
+      queryClient.setQueryData(key, (old) => (old || []).filter((x) => x._id !== id));
+      queryClient.invalidateQueries({ queryKey: key });
     } catch (e) {
       toast.error('Failed to delete');
     }
   };
 
+  // Choosing a class clears the subject; the subjects offered come from that class (see above)
   const handleClassChange = (selectedClass, isResource = false) => {
-    const subjectsForClass = CBE_SUBJECTS_MAP[selectedClass] || ['English', 'Kiswahili', 'Mathematics', 'Science'];
-    setAvailableSubjects(subjectsForClass);
     if (isResource) setResourceForm(prev => ({ ...prev, class: selectedClass, subject: '' }));
     else setForm(prev => ({ ...prev, class: selectedClass, subject: '' }));
   };
@@ -103,6 +307,10 @@ export default function PupilHub() {
   const handleFileUpload = async (e, isResource = false) => {
     const file = e.target.files[0];
     if (!file) return;
+    if (isOffline()) {
+      toast.error("You're offline — the file was NOT uploaded. Reconnect and try again.");
+      return;
+    }
     const formData = new FormData();
     formData.append('file', file);
 
@@ -120,10 +328,18 @@ export default function PupilHub() {
 
   const addQuestion = () => setForm(prev => ({ ...prev, questions: [...prev.questions, { questionText: '', options: ['', '', '', ''], correctAnswer: '' }] }));
   const updateQuestion = (index, field, value) => {
-    const newQuestions = [...form.questions];
-    if (field === 'option') newQuestions[index].options[value[0]] = value[1];
-    else newQuestions[index][field] = value;
-    setForm(prev => ({ ...prev, questions: newQuestions }));
+    setForm(prev => ({
+      ...prev,
+      questions: prev.questions.map((q, i) => {
+        if (i !== index) return q;
+        if (field === 'option') {
+          const options = [...q.options];
+          options[value[0]] = value[1];
+          return { ...q, options };
+        }
+        return { ...q, [field]: value };
+      }),
+    }));
   };
   const removeQuestion = (index) => setForm(prev => ({ ...prev, questions: prev.questions.filter((_, i) => i !== index) }));
 
@@ -131,14 +347,14 @@ export default function PupilHub() {
     e.preventDefault();
     if (!form.title || !form.class || !form.subject) return toast.error('Please fill all required fields');
     if (form.type === 'test' && form.questions.length === 0) return toast.error('Please add at least one question');
+    if (isOffline()) return toast.error("You're offline — NOT published. Your entries stay in the form; publish again when you're back online.");
 
     setSaving(true);
     try {
-      await api.post('/teacher-hub/assignments', form);
+      const res = await api.post('/teacher-hub/assignments', form);
       toast.success('Published successfully!');
       setForm({ title: '', subject: '', class: '', type: 'assignment', description: '', dueDate: '', questions: [], fileUrl: '' });
-      setAvailableSubjects([]);
-      fetchLists();
+      addToList(assignmentsKey, res?.data?.data);
     } catch (err) { toast.error('Failed to save'); }
     finally { setSaving(false); }
   };
@@ -147,14 +363,14 @@ export default function PupilHub() {
     e.preventDefault();
     if (!resourceForm.title || !resourceForm.class || !resourceForm.subject) return toast.error('Please fill all required fields');
     if (!resourceForm.url && !resourceForm.fileUrl) return toast.error('Please provide a URL or upload a file');
+    if (isOffline()) return toast.error("You're offline — NOT saved. Your entries stay in the form; save again when you're back online.");
 
     setSaving(true);
     try {
-      await api.post('/teacher-hub/resources', resourceForm);
+      const res = await api.post('/teacher-hub/resources', resourceForm);
       toast.success('Resource saved!');
       setResourceForm({ title: '', subject: '', class: '', type: 'Revision Note', url: '', fileUrl: '' });
-      setAvailableSubjects([]);
-      fetchLists();
+      addToList(resourcesKey, res?.data?.data);
     } catch (err) { toast.error('Failed to save'); }
     finally { setSaving(false); }
   };
@@ -162,6 +378,7 @@ export default function PupilHub() {
   const handleFeedbackSubmit = async (e) => {
     e.preventDefault();
     if (!feedbackForm.pupilId || !feedbackForm.comment) return toast.error('Please select a student and write a comment');
+    if (isOffline()) return toast.error("You're offline — feedback NOT sent. Your comment stays in the form; send again when you're back online.");
     setSaving(true);
     try {
       await api.post('/teacher-hub/feedback', feedbackForm);
@@ -171,11 +388,22 @@ export default function PupilHub() {
     finally { setSaving(false); }
   };
 
-  if (loading) return <div className="p-8 text-center text-gray-500">Loading hub...</div>;
-
   return (
     <Layout title="Pupil Learning Hub" subtitle="Manage assignments, tests, resources, and feedback">
       <div className={responsive.textDensity}>
+        <div className="flex justify-end mb-3">
+          <button
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center gap-2 px-3 py-1.5 text-xs disabled:opacity-50"
+          >
+            <FiRefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+        </div>
+
+        {classesUnavailable && <LoadProblem offline={offline} onRetry={handleRetry} />}
+        {showSavedNotice && <SavedDataNotice offline={offline} savedAt={savedAt} />}
+
         {/* TABS */}
         <div className="flex bg-white rounded-xl shadow-sm border border-gray-200 mb-6 p-1 overflow-x-auto">
           <button onClick={() => setActiveTab('assignments')}
@@ -213,12 +441,12 @@ export default function PupilHub() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <select required value={form.class} onChange={e => handleClassChange(e.target.value)} className="w-full border p-3 rounded-lg bg-white">
-                    <option value="">Select Class</option>
+                    <option value="">{classPlaceholder}</option>
                     {classes.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                   <select required disabled={!form.class} value={form.subject} onChange={e => setForm({ ...form, subject: e.target.value })} className="w-full border p-3 rounded-lg bg-white disabled:bg-gray-100">
                     <option value="">{form.class ? 'Select Subject' : 'Select Class First'}</option>
-                    {availableSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+                    {assignmentSubjects.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
 
@@ -269,7 +497,11 @@ export default function PupilHub() {
 
             <div className={`bg-white rounded-xl shadow-sm border ${responsive.cardPadding}`}>
               <h3 className="font-bold text-lg mb-4 text-gray-800">Published Assignments</h3>
-              {existingAssignments.length === 0 ? (
+              {assignmentsQuery.isLoading ? (
+                <p className="text-gray-400 text-sm">Loading…</p>
+              ) : listUnavailable(assignmentsQuery) ? (
+                <p className="text-amber-600 text-sm">Couldn't load your published assignments{offline ? " — you're offline" : ''}.</p>
+              ) : existingAssignments.length === 0 ? (
                 <p className="text-gray-500 text-sm">Nothing published yet.</p>
               ) : (
                 <div className="space-y-3">
@@ -301,12 +533,12 @@ export default function PupilHub() {
                 <input required placeholder="Resource Title" value={resourceForm.title} onChange={e => setResourceForm({ ...resourceForm, title: e.target.value })} className="w-full border p-3 rounded-lg" />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <select required value={resourceForm.class} onChange={e => handleClassChange(e.target.value, true)} className="w-full border p-3 rounded-lg bg-white">
-                    <option value="">Select Class</option>
+                    <option value="">{classPlaceholder}</option>
                     {classes.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                   <select required disabled={!resourceForm.class} value={resourceForm.subject} onChange={e => setResourceForm({ ...resourceForm, subject: e.target.value })} className="w-full border p-3 rounded-lg bg-white disabled:bg-gray-100">
                     <option value="">{resourceForm.class ? 'Select Subject' : 'Select Class First'}</option>
-                    {availableSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+                    {resourceSubjects.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
                 <select value={resourceForm.type} onChange={e => setResourceForm({ ...resourceForm, type: e.target.value })} className="w-full border p-3 rounded-lg bg-white">
@@ -329,7 +561,11 @@ export default function PupilHub() {
 
             <div className={`bg-white rounded-xl shadow-sm border ${responsive.cardPadding}`}>
               <h3 className="font-bold text-lg mb-4 text-gray-800">Uploaded Resources</h3>
-              {existingResources.length === 0 ? (
+              {resourcesQuery.isLoading ? (
+                <p className="text-gray-400 text-sm">Loading…</p>
+              ) : listUnavailable(resourcesQuery) ? (
+                <p className="text-amber-600 text-sm">Couldn't load your uploaded resources{offline ? " — you're offline" : ''}.</p>
+              ) : existingResources.length === 0 ? (
                 <p className="text-gray-500 text-sm">No resources uploaded yet.</p>
               ) : (
                 <div className="space-y-3">
@@ -360,13 +596,22 @@ export default function PupilHub() {
               <div>
                 <label className="block text-sm font-semibold text-gray-600 mb-1">Select Student</label>
                 <select required value={feedbackForm.pupilId} onChange={e => setFeedbackForm({ ...feedbackForm, pupilId: e.target.value })} className="w-full border p-3 rounded-lg bg-white">
-                  <option value="">Choose a student...</option>
+                  <option value="">{pupilsQuery.isLoading ? 'Loading students…' : 'Choose a student...'}</option>
                   {pupils.map(p => <option key={p._id} value={p._id}>{p.name} ({p.admNo})</option>)}
                 </select>
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-600 mb-1">Subject (Optional)</label>
-                <input placeholder="e.g., Mathematics" value={feedbackForm.subject} onChange={e => setFeedbackForm({ ...feedbackForm, subject: e.target.value })} className="w-full border p-3 rounded-lg" />
+                <input
+                  placeholder="e.g., Mathematics"
+                  list="feedback-subjects"
+                  value={feedbackForm.subject}
+                  onChange={e => setFeedbackForm({ ...feedbackForm, subject: e.target.value })}
+                  className="w-full border p-3 rounded-lg"
+                />
+                <datalist id="feedback-subjects">
+                  {feedbackSubjects.map(s => <option key={s} value={s} />)}
+                </datalist>
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-600 mb-1">Comment / Feedback</label>

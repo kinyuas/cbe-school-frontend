@@ -1,6 +1,6 @@
 // src/pages/parent/ParentDashboard.jsx
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import Layout from '../../components/common/Layout';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
@@ -30,6 +30,11 @@ const LAST_SEEN_KEY = (pupilId) => `parent_msg_lastseen_${pupilId}`;
 const ParentDashboard = () => {
   const navigate = useNavigate();
   const { user } = useAuth() || {};
+
+  // 🔔 Notification deep-link: /parent/dashboard?tab=communication&subTab=messages
+  const [searchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const urlSubTab = searchParams.get('subTab');
 
   const [activeTab, setActiveTab] = useState('overview');
   const [communicationSubTab, setCommunicationSubTab] = useState('announcements');
@@ -69,16 +74,13 @@ const ParentDashboard = () => {
 
   // ----------------------------------------------------------------
   // Deep-link support (?tab= & ?subTab=)
+  // Reacts to URL changes, so clicking a notification while the
+  // dashboard is already open still switches to the right tab.
   // ----------------------------------------------------------------
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const tab = params.get('tab');
-      const subTab = params.get('subTab');
-      if (tab && TABS.some((t) => t.key === tab)) setActiveTab(tab);
-      if (subTab) setCommunicationSubTab(subTab);
-    } catch { /* ignore */ }
-  }, []);
+    if (urlTab && TABS.some((t) => t.key === urlTab)) setActiveTab(urlTab);
+    if (urlSubTab) setCommunicationSubTab(urlSubTab);
+  }, [urlTab, urlSubTab]);
 
   const selectedChild = children.find((c) => c._id === selectedChildId);
 
@@ -134,7 +136,7 @@ const ParentDashboard = () => {
   // ----------------------------------------------------------------
   if (loadingChildren) {
     return (
-      <Layout title="Parent Portal" subtitle="Track your child's CBC journey">
+      <Layout>
         <div className="flex justify-center items-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
         </div>
@@ -146,7 +148,7 @@ const ParentDashboard = () => {
   // Render
   // ----------------------------------------------------------------
   return (
-    <Layout title="Parent Portal" subtitle="Track your child's CBC journey">
+    <Layout>
       {/* Child selector — mobile-friendly stacked layout */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-3 sm:p-4 mb-3 sm:mb-4">
         <div className="flex items-center gap-2 mb-2">

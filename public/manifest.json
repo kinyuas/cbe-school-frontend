@@ -1,6 +1,6 @@
 ﻿{
-  "short_name": "EduNexa",
-  "name": "EduNexa Smart School Management Ecosystem",
+  "short_name": "EduNexa CBE",
+  "name": "EduNexa CBE Smart School Management Ecosystem",
   "description": "A connected, next-generation school management ecosystem.",
   "icons": [
     { "src": "/logo192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

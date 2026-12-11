@@ -1,5 +1,5 @@
-/* EduNexa Service Worker — app shell precache + runtime cache */
-const CACHE_VERSION = 'edunexa-v1';
+/* EduNexa CBE Service Worker — app shell precache + runtime cache */
+const CACHE_VERSION = 'EduNexa CBE-v1';
 const APP_SHELL = [
   '/',
   '/index.html',

@@ -209,11 +209,11 @@ const Login = () => {
     return (
       <div className="min-h-screen bg-gradient-to-br from-green-50 to-blue-100 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-8">
-          {/* 🔷 EduNexa branded header */}
+          {/* 🔷 EduNexa CBE branded header */}
           <div className="text-center mb-6">
             <img
               src={`${process.env.PUBLIC_URL}/logo192.png`}
-              alt="EduNexa"
+              alt="EduNexa CBE"
               className="w-16 h-16 mx-auto mb-3 object-contain drop-shadow-md"
             />
             <h1 className="text-2xl font-bold text-gray-800 mb-2">Verify Login</h1>
@@ -253,10 +253,10 @@ const Login = () => {
             </div>
           </div>
 
-          {/* 🔷 EduNexa branded footer */}
+          {/* 🔷 EduNexa CBE branded footer */}
           <div className="mt-8 pt-4 border-t border-gray-200 text-center">
             <p className="text-[10px] text-gray-400 leading-relaxed">
-              EduNexa — Connecting Schools. Empowering Education.<br />
+              EduNexa CBE — Connecting Schools. Empowering Education.<br />
               Developed by Stancylus Kalong'o | Contact: 0746919850
             </p>
           </div>
@@ -270,14 +270,14 @@ const Login = () => {
     <div className="min-h-screen bg-gradient-to-br from-green-50 to-blue-100 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 md:p-8">
 
-        {/* 🔷 EduNexa branded header */}
+        {/* 🔷 EduNexa CBE branded header */}
         <div className="text-center mb-8">
           <img
             src={`${process.env.PUBLIC_URL}/logo192.png`}
-            alt="EduNexa"
+            alt="EduNexa CBE"
             className="w-20 h-20 mx-auto mb-3 object-contain drop-shadow-lg"
-          />
-          <h1 className="text-3xl font-bold text-gray-800 mb-1">EduNexa</h1>
+          />EduNexa CBE
+          <h1 className="text-3xl font-bold text-gray-800 mb-1"></h1>
           <p className="text-sm text-gray-500">Smart School Management Ecosystem</p>
         </div>
 
@@ -470,10 +470,10 @@ const Login = () => {
           </form>
         )}
 
-        {/* 🔷 EduNexa branded footer */}
+        {/* 🔷 EduNexa CBE branded footer */}
         <div className="mt-8 pt-4 border-t border-gray-200 text-center">
           <p className="text-[10px] text-gray-400 leading-relaxed">
-            EduNexa — Connecting Schools. Empowering Education.<br />
+           EduNexa CBE  — Connecting Schools. Empowering Education.<br />
             Developed by Stancylus Kalong'o | Contact: 0746919850
           </p>
         </div>

@@ -8,8 +8,127 @@ import {
   FiSearch, FiRefreshCw, FiArrowLeft, FiTrash2, FiRotateCcw,
   FiAward, FiEye, FiX, FiUsers, FiTrendingUp, FiCalendar,
   FiClock, FiCheckCircle, FiAlertCircle, FiUserCheck, FiUserX,
-  FiInfo, FiUserPlus, FiRepeat, FiArrowRight
+  FiInfo, FiUserPlus, FiRepeat, FiArrowRight, FiWifiOff, FiBookOpen, FiPhone, FiUser
 } from 'react-icons/fi';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+// Shared hook: only its network info (slow 2G check) is used here; the
+// local useDeviceDetection below still drives the layout.
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
+
+/* ============================================================
+   Cache settings (same React Query approach as the other pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+const oldest = (...stamps) => {
+  const s = stamps.filter(Boolean);
+  return s.length ? Math.min(...s) : 0;
+};
+
+/* ---------- Fetchers ---------- */
+const fetchTransferredList = async () => {
+  try {
+    const response = await api.get('/transferred');
+    return response.data?.success ? (response.data.data || []) : [];
+  } catch (error) {
+    console.error('Error fetching transferred learners:', error);
+    throw error;
+  }
+};
+
+const fetchAlumniList = async () => {
+  try {
+    const response = await api.get('/alumni');
+    if (!response.data?.success) return [];
+    // De-dupe by _id
+    return (response.data.data || []).reduce((acc, current) => {
+      const exists = acc.find((item) => item._id === current._id);
+      return exists ? acc : acc.concat([current]);
+    }, []);
+  } catch (error) {
+    console.error('Error loading alumni:', error);
+    throw error;
+  }
+};
+
+const fetchPupilSkills = async (pupilId) => {
+  try {
+    const res = await api.get(`/skills/pupil/${pupilId}`);
+    return res.data?.success ? (res.data.data || []) : [];
+  } catch (e) {
+    if (isTransient(e)) throw e;
+    return [];
+  }
+};
+
+/* ---------- Reusable UI ---------- */
+const SavedDataNotice = ({ offline, savedAt }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3 text-sm flex items-start gap-3 mb-6 shadow-sm">
+    <FiWifiOff className="w-5 h-5 flex-shrink-0 mt-0.5" />
+    <span>
+      {`${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. The latest changes may not be included.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, what, onRetry }) => (
+  <div className="bg-white rounded-2xl shadow-sm border border-gray-100 text-center py-16 px-6 max-w-lg mx-auto">
+    {offline
+      ? <FiWifiOff className="w-16 h-16 mx-auto text-amber-500 mb-4" />
+      : <FiAlertCircle className="w-16 h-16 mx-auto text-red-500 mb-4" />}
+    <h3 className="font-bold text-xl text-gray-800 mb-2">{offline ? "You're offline" : `Could not load ${what}`}</h3>
+    <p className="text-sm text-gray-500 mb-6">
+      {offline
+        ? `There is no saved copy of the ${what} yet. Connect to the internet, then try again.`
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-green-600 hover:bg-green-700 text-white px-6 py-2.5 rounded-lg text-sm font-semibold shadow-sm transition">
+      Try again
+    </button>
+  </div>
+);
+
+const StatCard = ({ icon: Icon, value, label, color = 'blue' }) => {
+  const palette = {
+    blue: { bg: 'bg-blue-50', text: 'text-blue-600', ring: 'ring-blue-100' },
+    green: { bg: 'bg-green-50', text: 'text-green-600', ring: 'ring-green-100' },
+    red: { bg: 'bg-red-50', text: 'text-red-600', ring: 'ring-red-100' },
+    purple: { bg: 'bg-purple-50', text: 'text-purple-600', ring: 'ring-purple-100' },
+    orange: { bg: 'bg-orange-50', text: 'text-orange-600', ring: 'ring-orange-100' },
+  }[color];
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 hover:shadow-md transition-shadow">
+      <div className={`${palette.bg} ${palette.text} rounded-lg p-2.5 ring-4 ${palette.ring}`}>
+        <Icon className="w-5 h-5" />
+      </div>
+      <div className="min-w-0">
+        <p className={`text-2xl font-bold ${palette.text} leading-tight`}>{value}</p>
+        <p className="text-xs text-gray-500 uppercase tracking-wider font-semibold truncate">{label}</p>
+      </div>
+    </div>
+  );
+};
 
 // ===== AI Device Detection Hook =====
 const useDeviceDetection = () => {
@@ -52,20 +171,45 @@ const TransferredAlumni = () => {
   const deviceInfo = useDeviceDetection();
 
   const [activeTab, setActiveTab] = useState('transferred'); // 'transferred' | 'alumni'
-  const [refreshing, setRefreshing] = useState(false);
+
+  // Transferred learners + alumni (cached)
+  const queryClient = useQueryClient();
+  const scope = useCacheScope();
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+  
+  const transferredQuery = useQuery({
+    queryKey: adminKey(scope, 'transferred'),
+    queryFn: fetchTransferredList,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const alumniQuery = useQuery({
+    queryKey: adminKey(scope, 'alumni'),
+    queryFn: fetchAlumniList,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  
+  const transferredLearners = transferredQuery.data ?? EMPTY_LIST;
+  const alumni = alumniQuery.data ?? EMPTY_LIST;
+
+  const listQueries = [transferredQuery, alumniQuery];
+  const refreshing = listQueries.some((q) => q.isFetching);
+  const offline = listQueries.some((q) => q.isPaused) || isOffline();
+  const transferredUnavailable = transferredQuery.data === undefined && (transferredQuery.isError || transferredQuery.isPaused);
+  const alumniUnavailable = alumniQuery.data === undefined && (alumniQuery.isError || alumniQuery.isPaused);
+  const showSavedNotice = listQueries.some((q) => q.data !== undefined && (q.isError || q.isPaused));
+  const savedAt = oldest(...listQueries.map((q) => q.dataUpdatedAt));
 
   // ---------- TRANSFERRED STATE ----------
-  const [transferredLearners, setTransferredLearners] = useState([]);
-  const [filteredLearners, setFilteredLearners] = useState([]);
-  const [transferredLoading, setTransferredLoading] = useState(true);
+  const [filteredLearners, setFilteredLearners] = useState(transferredLearners);
   const [searchTerm, setSearchTerm] = useState('');
   const [skillsPreviewStudent, setSkillsPreviewStudent] = useState(null);
   const [skillsPreviewList, setSkillsPreviewList] = useState([]);
   const [loadingSkillsPreview, setLoadingSkillsPreview] = useState(false);
 
   // ---------- ALUMNI STATE ----------
-  const [alumni, setAlumni] = useState([]);
-  const [alumniLoading, setAlumniLoading] = useState(true);
   const [selectedAlumnus, setSelectedAlumnus] = useState(null);
   const [showReturnModal, setShowReturnModal] = useState(false);
   const [returnYear, setReturnYear] = useState('');
@@ -107,67 +251,48 @@ const TransferredAlumni = () => {
   }, []);
 
   // ============================================================
-  // TRANSFERRED FETCHERS
+  // LISTS: loaded by the cached queries above. After a change, reload
+  // the affected list and mark the Students list and dashboard out of date.
   // ============================================================
-  const fetchTransferredLearners = useCallback(async () => {
-    setTransferredLoading(true);
-    try {
-      const response = await api.get('/transferred');
-      if (response.data?.success) {
-        const learners = response.data.data || [];
-        setTransferredLearners(learners);
-        setFilteredLearners(learners);
-      } else {
-        setTransferredLearners([]);
-        setFilteredLearners([]);
-      }
-    } catch (error) {
-      console.error('Error fetching transferred learners:', error);
-      if (error.response?.status !== 401) {
-        toast.error('Error fetching transferred learners');
-      }
-      setTransferredLearners([]);
-      setFilteredLearners([]);
-    } finally {
-      setTransferredLoading(false);
-    }
-  }, []);
+  const refreshAfterChange = (which) => Promise.all([
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, which) }),
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'pupils') }),
+    queryClient.invalidateQueries({ queryKey: adminKey(scope, 'dashboard') }),
+  ]);
 
-  // ============================================================
-  // ALUMNI FETCHERS
-  // ============================================================
-  const fetchAlumni = useCallback(async () => {
-    setAlumniLoading(true);
-    try {
-      const response = await api.get('/alumni');
-      if (response.data?.success) {
-        // De-dupe by _id
-        const unique = response.data.data.reduce((acc, current) => {
-          const exists = acc.find((item) => item._id === current._id);
-          return exists ? acc : acc.concat([current]);
-        }, []);
-        setAlumni(unique);
-      } else {
-        setAlumni([]);
-      }
-    } catch (error) {
-      console.error('Error loading alumni:', error);
-      toast.error('Failed to load alumni data');
-      setAlumni([]);
-    } finally {
-      setAlumniLoading(false);
-    }
-  }, []);
+  const blockedOffline = (what) => {
+    if (!isOffline()) return false;
+    toast.error(`You're offline — ${what}. Reconnect and try again.`);
+    return true;
+  };
 
-  // ============================================================
-  // INIT
-  // ============================================================
+  const loadWithSavedCopy = async (queryKey, queryFn) => {
+    const savedCopy = () => {
+      const state = queryClient.getQueryState(queryKey);
+      return state?.data !== undefined ? { data: state.data, savedAt: state.dataUpdatedAt } : null;
+    };
+    if (!isOffline()) {
+      try {
+        const data = await queryClient.fetchQuery({
+          queryKey, queryFn, staleTime: STALE_TIME, gcTime: CACHE_TIME, networkMode: 'always',
+        });
+        return { data, savedAt: null };
+      } catch (err) {
+        const saved = savedCopy();
+        if (saved) return saved;
+        throw err;
+      }
+    }
+    const saved = savedCopy();
+    if (saved) return saved;
+    const err = new Error('No saved records on this device');
+    err.code = 'NO_SAVED_DATA';
+    throw err;
+  };
+
   useEffect(() => {
     loadSchoolInfo();
-    fetchTransferredLearners();
-    fetchAlumni();
-    // eslint-disable-next-line
-  }, []);
+  }, [loadSchoolInfo]);
 
   // Filter transferred learners by search
   useEffect(() => {
@@ -187,10 +312,13 @@ const TransferredAlumni = () => {
   }, [searchTerm, transferredLearners]);
 
   const handleRefreshAll = async () => {
-    setRefreshing(true);
-    await Promise.all([fetchTransferredLearners(), fetchAlumni()]);
-    toast.success('Refreshed');
-    setRefreshing(false);
+    if (isOffline()) {
+      toast.error("You're offline — showing saved data");
+      return;
+    }
+    const outcomes = await Promise.all(listQueries.map((q) => q.refetch()));
+    if (outcomes.some((r) => r.isError)) toast.error('Could not refresh — showing last saved data');
+    else toast.success('Refreshed');
   };
 
   // ============================================================
@@ -198,11 +326,12 @@ const TransferredAlumni = () => {
   // ============================================================
   const handleRestore = async (id) => {
     if (!window.confirm('Restore this student back to active students?')) return;
+    if (blockedOffline('student NOT restored')) return;
     try {
       const response = await api.put(`/transferred/${id}/restore`);
       if (response.data.success) {
         toast.success('Student restored successfully');
-        fetchTransferredLearners();
+        refreshAfterChange('transferred');
       } else {
         toast.error(response.data.message || 'Error restoring student');
       }
@@ -214,11 +343,12 @@ const TransferredAlumni = () => {
 
   const handlePermanentDelete = async (id) => {
     if (!window.confirm('Permanently delete this student? This action cannot be undone.')) return;
+    if (blockedOffline('student NOT deleted')) return;
     try {
       const response = await api.delete(`/transferred/${id}/permanent`);
       if (response.data.success) {
         toast.success('Student permanently deleted');
-        fetchTransferredLearners();
+        refreshAfterChange('transferred');
       } else {
         toast.error(response.data.message || 'Error deleting student');
       }
@@ -253,11 +383,18 @@ const TransferredAlumni = () => {
     }
 
     try {
-      const res = await api.get(`/skills/pupil/${learner._id}`);
-      setSkillsPreviewList(res.data?.success ? res.data.data || [] : []);
+      const { data, savedAt: skillsSavedAt } = await loadWithSavedCopy(
+        adminKey(scope, 'pupil-skills', learner._id),
+        () => fetchPupilSkills(learner._id)
+      );
+      setSkillsPreviewList(data || []);
+      if (skillsSavedAt) toast(`Showing saved skills from ${fmtSavedAt(skillsSavedAt)}`);
     } catch (err) {
       console.warn('Could not fetch archived skills:', err.message);
       setSkillsPreviewList([]);
+      if (err?.code === 'NO_SAVED_DATA') {
+        toast.error("You're offline and this learner's skills haven't been loaded on this device yet.");
+      }
     } finally {
       setLoadingSkillsPreview(false);
     }
@@ -282,6 +419,7 @@ const TransferredAlumni = () => {
       toast.error('Please select both year and class for re-admission');
       return;
     }
+    if (blockedOffline('student NOT re-admitted')) return;
     setIsProcessing(true);
     try {
       const returnData = {
@@ -317,7 +455,7 @@ const TransferredAlumni = () => {
         toast.success(`${selectedAlumnus.name} re-admitted to ${returnClass} (${returnYear})`);
         setShowReturnModal(false);
         setSelectedAlumnus(null);
-        await fetchAlumni();
+        await refreshAfterChange('alumni');
       } else {
         toast.error('Failed to re-admit alumni');
       }
@@ -331,6 +469,7 @@ const TransferredAlumni = () => {
 
   const handleRemoveAlumni = async (alumnus) => {
     if (!window.confirm(`Remove ${alumnus.name} from alumni?`)) return;
+    if (blockedOffline('nothing changed')) return;
     try {
       const response = await api.put(`/pupils/${alumnus._id}`, {
         status: 'active',
@@ -339,7 +478,7 @@ const TransferredAlumni = () => {
       });
       if (response.data.success) {
         toast.success(`${alumnus.name} removed from alumni`);
-        await fetchAlumni();
+        await refreshAfterChange('alumni');
       } else {
         toast.error('Failed to remove alumni');
       }
@@ -362,13 +501,14 @@ const TransferredAlumni = () => {
     yearsTracked: [...new Set(alumni.map((a) => new Date(a.graduatedAt || a.createdAt).getFullYear()))].length,
   };
 
-  const loading = transferredLoading && alumniLoading;
+  const loading = transferredQuery.isLoading && alumniQuery.isLoading;
 
   if (loading) {
     return (
       <Layout title="Transferred / Alumni" subtitle="Manage transferred learners and alumni">
-        <div className="flex justify-center items-center h-64">
+        <div className="flex flex-col justify-center items-center h-64 gap-4">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-green-600"></div>
+          <p className="text-sm text-gray-500">Loading directory…</p>
         </div>
       </Layout>
     );
@@ -388,7 +528,7 @@ const TransferredAlumni = () => {
       subtitle="Manage transferred learners and alumni in one place"
     >
       {/* Tabs */}
-      <div className="flex overflow-x-auto bg-white rounded-xl shadow-sm border border-gray-200 mb-6 p-1">
+      <div className="flex overflow-x-auto bg-white rounded-xl shadow-sm border border-gray-200 mb-6 p-1.5">
         {TABS.map((tab) => (
           <button
             key={tab.key}
@@ -412,286 +552,271 @@ const TransferredAlumni = () => {
         ))}
       </div>
 
-      {/* Global Refresh */}
-      <div className="flex justify-end mb-4">
-        <button
-          onClick={handleRefreshAll}
-          disabled={refreshing}
-          className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
-        >
-          <FiRefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? 'Refreshing...' : 'Refresh All'}
-        </button>
-      </div>
-
-      {/* ============ TRANSFERRED TAB ============ */}
-      {activeTab === 'transferred' && (
-        <div>
-          {/* Stats */}
-          <div className="bg-white rounded-xl shadow-md p-6 mb-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-3xl font-bold text-gray-800">{filteredLearners.length}</h2>
-                <p className="text-gray-600">Transferred Learners</p>
-              </div>
-              <div className="bg-blue-100 p-3 rounded-full">
-                <FiRefreshCw className="w-6 h-6 text-blue-600" />
-              </div>
-            </div>
-          </div>
-
-          {/* Search */}
-          <div className="bg-white rounded-xl shadow-md p-4 mb-6">
-            <div className="relative">
+      {/* Toolbar */}
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+        <div className="w-full lg:w-96 relative">
+          {activeTab === 'transferred' && (
+            <>
               <FiSearch className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
-                placeholder="Search transferred learners..."
+                placeholder="Search by name, adm no, destination..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500 text-sm"
               />
-            </div>
+            </>
+          )}
+        </div>
+        <button
+          onClick={handleRefreshAll}
+          disabled={refreshing}
+          className="bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-lg flex items-center gap-2 px-4 py-2.5 text-sm font-medium disabled:opacity-50 transition"
+        >
+          <FiRefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Refreshing…' : 'Refresh All'}
+        </button>
+      </div>
+
+      {showSavedNotice && <SavedDataNotice offline={offline} savedAt={savedAt} />}
+
+      {/* ============ TRANSFERRED TAB ============ */}
+      {activeTab === 'transferred' && transferredUnavailable && (
+        <LoadProblem offline={offline} what="transferred learners" onRetry={() => transferredQuery.refetch()} />
+      )}
+      {activeTab === 'transferred' && !transferredUnavailable && (
+        <div>
+          {/* Stats */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
+            <StatCard icon={FiRepeat} value={filteredLearners.length} label="Transferred Out" color="orange" />
           </div>
 
-          {/* Table */}
-          <div className="bg-white rounded-xl shadow-md overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Admission No</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Class & Stream</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Transfer Details</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Parent Contact</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Skills Profile</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {filteredLearners.length > 0 ? (
-                    filteredLearners.map((learner) => {
-                      const attached = hasSkillsProfile(learner);
-                      const skillsCount = getSkillsCount(learner);
+          {/* Card Grid */}
+          {filteredLearners.length === 0 ? (
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 py-16 text-center">
+              <FiRepeat className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-xl font-semibold text-gray-800 mb-2">
+                {searchTerm ? 'No matching learners' : 'No transferred learners'}
+              </h3>
+              <p className="text-gray-500 max-w-md mx-auto mb-6">
+                {searchTerm
+                  ? 'Try adjusting your search terms.'
+                  : 'Learners who transfer out will appear here.'}
+              </p>
+              <Link
+                to="/admin/pupils"
+                className="text-blue-600 hover:text-blue-800 text-sm font-semibold flex items-center justify-center gap-1"
+              >
+                <FiArrowLeft className="w-4 h-4" /> Back to All Students
+              </Link>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredLearners.map((learner) => {
+                const attached = hasSkillsProfile(learner);
+                const skillsCount = getSkillsCount(learner);
 
-                      return (
-                        <tr key={learner._id} className="hover:bg-gray-50">
-                          <td className="px-6 py-4 font-medium text-gray-900">{learner.name}</td>
-                          <td className="px-6 py-4 text-gray-600">{learner.admNo}</td>
-                          <td className="px-6 py-4 text-gray-600">
-                            {learner.previousClass || learner.class}
-                            {learner.stream ? ` • ${learner.stream}` : ''}
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="text-sm">
-                              <p className="text-gray-800">
-                                To: <span className="font-medium">{learner.transferDetails?.destinationSchool || 'Unknown'}</span>
-                              </p>
-                              <p className="text-gray-500 text-xs">
-                                Reason: {learner.transferDetails?.reason || 'N/A'}
-                              </p>
-                              <p className="text-gray-400 text-xs">
-                                Date: {learner.transferDetails?.transferDate
-                                  ? new Date(learner.transferDetails.transferDate).toLocaleDateString()
-                                  : 'N/A'}
-                              </p>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4 text-gray-600">
-                            {learner.parentPhone || 'N/A'}
-                          </td>
-                          <td className="px-6 py-4">
-                            {attached ? (
-                              <div className="flex items-center gap-2">
-                                <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-green-100 text-green-800 font-medium">
-                                  <FiAward className="w-3 h-3" />
-                                  Yes
-                                  {skillsCount > 0 && <span className="text-[10px]">({skillsCount})</span>}
-                                </span>
-                                <button
-                                  onClick={() => handleViewSkills(learner)}
-                                  className="text-blue-600 hover:text-blue-800 text-xs flex items-center gap-0.5"
-                                  title="View archived skills"
-                                >
-                                  <FiEye className="w-3 h-3" /> View
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-gray-100 text-gray-500">
-                                No
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-6 py-4">
-                            <span className="px-2 py-1 text-xs rounded-full bg-yellow-100 text-yellow-800">
-                              Transferred
-                            </span>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="flex space-x-2">
-                              <button
-                                onClick={() => handleRestore(learner._id)}
-                                className="text-green-600 hover:text-green-800 text-sm flex items-center gap-1"
-                              >
-                                <FiRotateCcw className="w-3 h-3" /> Restore
-                              </button>
-                              <button
-                                onClick={() => handlePermanentDelete(learner._id)}
-                                className="text-red-600 hover:text-red-800 text-sm flex items-center gap-1"
-                              >
-                                <FiTrash2 className="w-3 h-3" /> Delete
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan="8" className="px-6 py-12 text-center text-gray-500">
-                        <div className="flex flex-col items-center">
-                          <FiRepeat className="w-12 h-12 text-gray-300 mb-2" />
-                          <p className="text-lg mb-2">No transferred learners found</p>
-                          <Link
-                            to="/admin/pupils"
-                            className="text-blue-600 hover:text-blue-800 text-sm flex items-center gap-1"
-                          >
-                            <FiArrowLeft className="w-4 h-4" /> Back to All Students
-                          </Link>
+                return (
+                  <div key={learner._id} className="group bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-lg transition-all">
+                    <div className="h-1 w-full bg-gradient-to-r from-orange-400 to-red-500" />
+                    
+                    <div className="p-5">
+                      {/* Header */}
+                      <div className="flex items-start justify-between gap-2 mb-3">
+                        <div className="min-w-0">
+                          <h3 className="text-base font-bold text-gray-800 leading-snug truncate">{learner.name}</h3>
+                          <p className="text-xs text-gray-500 mt-0.5">Adm: {learner.admNo}</p>
                         </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                        <span className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-yellow-100 text-yellow-800 border border-yellow-200 whitespace-nowrap">
+                          Transferred
+                        </span>
+                      </div>
+
+                      {/* Info chips */}
+                      <div className="flex flex-wrap gap-2 mt-3">
+                        <span className="inline-flex items-center gap-1 text-xs bg-gray-50 text-gray-600 border border-gray-100 px-2.5 py-1 rounded-full">
+                          <FiBookOpen className="w-3 h-3" />
+                          {learner.previousClass || learner.class}
+                          {learner.stream ? ` • ${learner.stream}` : ''}
+                        </span>
+                        {learner.parentPhone && (
+                          <span className="inline-flex items-center gap-1 text-xs bg-gray-50 text-gray-600 border border-gray-100 px-2.5 py-1 rounded-full">
+                            <FiPhone className="w-3 h-3" />
+                            {learner.parentPhone}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Transfer Details */}
+                      <div className="bg-gray-50 rounded-lg p-3 mt-4 border border-gray-100">
+                        <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">Transfer Destination</p>
+                        <p className="text-sm font-medium text-gray-800 truncate">
+                          {learner.transferDetails?.destinationSchool || 'Unknown'}
+                        </p>
+                        <div className="flex items-center justify-between mt-2 text-xs text-gray-500">
+                          <span>Reason: {learner.transferDetails?.reason || 'N/A'}</span>
+                          <span>
+                            {learner.transferDetails?.transferDate
+                              ? new Date(learner.transferDetails.transferDate).toLocaleDateString()
+                              : 'N/A'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Skills Profile */}
+                      <div className="flex items-center justify-between mt-3 pt-3 border-t border-gray-100">
+                        <div>
+                          {attached ? (
+                            <span className="inline-flex items-center gap-1.5 text-green-700 font-medium text-sm">
+                              <FiAward className="w-4 h-4" /> 
+                              Skills: {skillsCount > 0 ? skillsCount : 'Yes'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-gray-400 text-sm">
+                              <FiAward className="w-4 h-4" /> 
+                              No skills
+                            </span>
+                          )}
+                        </div>
+                        {attached && (
+                          <button
+                            onClick={() => handleViewSkills(learner)}
+                            className="text-blue-600 hover:bg-blue-50 px-2 py-1 rounded text-xs font-semibold flex items-center gap-1 transition-colors"
+                          >
+                            <FiEye className="w-3.5 h-3.5" /> View
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-gray-100">
+                        <button
+                          onClick={() => handleRestore(learner._id)}
+                          className="flex-1 bg-green-50 hover:bg-green-100 text-green-700 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <FiRotateCcw className="w-3.5 h-3.5" /> Restore
+                        </button>
+                        <button
+                          onClick={() => handlePermanentDelete(learner._id)}
+                          className="flex-1 bg-red-50 hover:bg-red-100 text-red-700 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <FiTrash2 className="w-3.5 h-3.5" /> Delete
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* ============ ALUMNI TAB ============ */}
-      {activeTab === 'alumni' && (
+      {activeTab === 'alumni' && alumniUnavailable && (
+        <LoadProblem offline={offline} what="alumni" onRetry={() => alumniQuery.refetch()} />
+      )}
+      {activeTab === 'alumni' && !alumniUnavailable && (
         <div>
           {/* Stats Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div className="bg-white rounded-xl shadow-md p-5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-500 text-sm">Total Alumni</p>
-                  <p className="text-3xl font-bold text-gray-800">{alumniStats.total}</p>
-                </div>
-                <FiUsers className="w-10 h-10 text-blue-500" />
-              </div>
-            </div>
-            <div className="bg-white rounded-xl shadow-md p-5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-500 text-sm">Graduates</p>
-                  <p className="text-3xl font-bold text-gray-800">{alumniStats.graduates}</p>
-                </div>
-                <FiAward className="w-10 h-10 text-green-500" />
-              </div>
-            </div>
-            <div className="bg-white rounded-xl shadow-md p-5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-500 text-sm">Years Tracked</p>
-                  <p className="text-3xl font-bold text-gray-800">{alumniStats.yearsTracked}</p>
-                </div>
-                <FiCalendar className="w-10 h-10 text-purple-500" />
-              </div>
-            </div>
+            <StatCard icon={FiUsers} value={alumniStats.total} label="Total Alumni" color="blue" />
+            <StatCard icon={FiAward} value={alumniStats.graduates} label="Graduates" color="green" />
+            <StatCard icon={FiCalendar} value={alumniStats.yearsTracked} label="Years Tracked" color="purple" />
           </div>
 
           {/* Alumni List */}
-          <div className="bg-white rounded-xl shadow-md p-6">
-            <h2 className="text-xl font-bold text-gray-800 mb-4">Alumni Directory</h2>
+          {alumni.length === 0 ? (
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 py-16 text-center">
+              <FiAward className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-xl font-semibold text-gray-800 mb-2">No Alumni Records</h3>
+              <p className="text-gray-500 max-w-md mx-auto">
+                Graduated learners will appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {alumni.map((alumnus) => {
+                const graduationYear = new Date(alumnus.graduatedAt || alumnus.createdAt).getFullYear();
+                const gradClass = alumnus.graduationClass || alumnus.class;
+                const lastClass = availableClasses[availableClasses.length - 1];
+                const isGraduate = gradClass === lastClass;
 
-            {alumni.length === 0 ? (
-              <div className="text-center py-12">
-                <FiAward className="w-16 h-16 text-gray-300 mx-auto mb-3" />
-                <p className="text-gray-500">No alumni records yet</p>
-              </div>
-            ) : (
-              <div className={`grid ${deviceInfo.isMobile ? 'grid-cols-1 gap-3' : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'}`}>
-                {alumni.map((alumnus) => {
-                  const graduationYear = new Date(alumnus.graduatedAt || alumnus.createdAt).getFullYear();
-                  const gradClass = alumnus.graduationClass || alumnus.class;
-                  const lastClass = availableClasses[availableClasses.length - 1];
-                  const isGraduate = gradClass === lastClass;
-
-                  return (
-                    <div
-                      key={alumnus._id}
-                      className="border rounded-lg hover:shadow-lg transition-shadow p-4"
-                    >
-                      <div className="flex justify-between items-start mb-2">
-                        <div className="flex-1 min-w-0">
-                          <h3 className="text-base font-semibold text-gray-800 truncate">
-                            {alumnus.name}
-                          </h3>
-                          <div className="flex flex-wrap items-center gap-2 mt-1">
-                            <span className="text-sm text-gray-500">{gradClass}</span>
+                return (
+                  <div key={alumnus._id} className="group bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-lg transition-all">
+                    <div className="h-1 w-full bg-gradient-to-r from-blue-400 to-indigo-500" />
+                    
+                    <div className="p-5">
+                      {/* Header */}
+                      <div className="flex items-start justify-between gap-2 mb-3">
+                        <div className="min-w-0">
+                          <h3 className="text-base font-bold text-gray-800 leading-snug truncate">{alumnus.name}</h3>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <span className="text-xs text-gray-500">{gradClass}</span>
                             {isGraduate && (
-                              <span className="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full">
+                              <span className="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full font-semibold border border-green-200">
                                 Graduate
                               </span>
                             )}
                           </div>
                         </div>
-                        <FiCheckCircle className="text-green-500 w-4 h-4 flex-shrink-0" />
+                        <FiCheckCircle className="text-green-500 w-5 h-5 flex-shrink-0" />
                       </div>
 
-                      <div className="space-y-1 text-sm">
-                        <p className="text-gray-500 flex items-center gap-1">
-                          <FiCalendar className="w-3 h-3" /> Graduated: {graduationYear}
+                      {/* Info */}
+                      <div className="space-y-2 mt-4 text-sm bg-gray-50 rounded-lg p-3 border border-gray-100">
+                        <p className="text-gray-600 flex items-center gap-2">
+                          <FiCalendar className="w-4 h-4 text-gray-400" /> 
+                          Graduated: <span className="font-medium text-gray-800">{graduationYear}</span>
                         </p>
-                        <p className="text-gray-500 flex items-center gap-1">
-                          <FiClock className="w-3 h-3" />
-                          Alumni since: {new Date(alumnus.graduatedAt || alumnus.updatedAt).toLocaleDateString()}
+                        <p className="text-gray-600 flex items-center gap-2">
+                          <FiClock className="w-4 h-4 text-gray-400" /> 
+                          Alumni since: <span className="font-medium text-gray-800">{new Date(alumnus.graduatedAt || alumnus.updatedAt).toLocaleDateString()}</span>
                         </p>
                         {alumnus.parentName && (
-                          <p className="text-gray-400 truncate">Parent: {alumnus.parentName}</p>
+                          <p className="text-gray-600 flex items-center gap-2 truncate">
+                            <FiUser className="w-4 h-4 text-gray-400" /> 
+                            Parent: <span className="font-medium text-gray-800 truncate">{alumnus.parentName}</span>
+                          </p>
                         )}
                       </div>
 
-                      <div className={`flex ${deviceInfo.isMobile ? 'flex-col gap-2' : ''} mt-3 pt-3 border-t border-gray-100`}>
+                      {/* Actions */}
+                      <div className="flex gap-2 mt-4 pt-3 border-t border-gray-100">
                         <button
                           onClick={() => handleReturnAlumni(alumnus)}
-                          className="bg-blue-500 hover:bg-blue-600 text-white rounded-lg flex items-center justify-center gap-1 flex-1 px-3 py-1.5 text-xs"
+                          className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition"
                           title="Re-admit to school"
                         >
-                          <FiUserPlus className="w-3 h-3" /> RE-ADMIT
+                          <FiUserPlus className="w-3.5 h-3.5" /> Re-admit
                         </button>
                         <button
                           onClick={() => handleRemoveAlumni(alumnus)}
-                          className={`bg-red-500 hover:bg-red-600 text-white rounded-lg flex items-center justify-center gap-1 flex-1 px-3 py-1.5 text-xs ${deviceInfo.isMobile ? '' : 'ml-2'}`}
+                          className="flex-1 bg-red-50 hover:bg-red-100 text-red-700 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition"
                           title="Remove from alumni"
                         >
-                          <FiUserX className="w-3 h-3" /> REMOVE
+                          <FiUserX className="w-3.5 h-3.5" /> Remove
                         </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* ============ SKILLS PREVIEW MODAL ============ */}
       {skillsPreviewStudent && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-            <div className="sticky top-0 bg-white border-b border-gray-200 p-4 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b bg-gradient-to-r from-gray-50 to-white flex justify-between items-center">
               <div>
-                <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2">
-                  <FiAward className="text-orange-600" /> Skills & Talents Profile
+                <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                  <FiAward className="text-orange-500" /> Skills & Talents Profile
                 </h2>
-                <p className="text-xs text-gray-500 mt-0.5">
+                <p className="text-sm text-gray-500 mt-0.5">
                   {skillsPreviewStudent.name} • Adm: {skillsPreviewStudent.admNo}
                 </p>
               </div>
@@ -700,39 +825,39 @@ const TransferredAlumni = () => {
                   setSkillsPreviewStudent(null);
                   setSkillsPreviewList([]);
                 }}
-                className="text-gray-500 hover:text-gray-700"
+                className="text-gray-400 hover:text-gray-700 hover:bg-gray-100 p-2 rounded-full transition"
               >
-                <FiX className="w-6 h-6" />
+                <FiX className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-5">
+            <div className="p-6 overflow-y-auto flex-1 bg-gray-50">
               {loadingSkillsPreview ? (
                 <div className="flex justify-center py-12">
                   <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-orange-500"></div>
                 </div>
               ) : skillsPreviewList.length === 0 ? (
-                <div className="text-center py-12 bg-gray-50 rounded-lg">
+                <div className="text-center py-16 bg-white rounded-xl border border-gray-100">
                   <FiAward className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                  <p className="text-gray-500 text-sm">No archived skills found for this learner.</p>
+                  <p className="text-gray-500 font-medium">No archived skills found for this learner.</p>
                 </div>
               ) : (
                 <div className="space-y-3">
                   {skillsPreviewList.map((skill, idx) => (
-                    <div key={skill._id || idx} className="bg-gray-50 border border-gray-200 rounded-lg p-3">
-                      <div className="flex flex-wrap items-center gap-2 mb-1">
-                        <span className="text-[10px] bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full font-medium">
+                    <div key={skill._id || idx} className="bg-white border border-gray-100 rounded-xl p-4 shadow-sm hover:shadow-md transition-shadow">
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <span className="text-[11px] bg-orange-50 text-orange-700 border border-orange-100 px-2.5 py-0.5 rounded-full font-semibold">
                           {skill.category}
                         </span>
-                        <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-medium">
+                        <span className="text-[11px] bg-blue-50 text-blue-700 border border-blue-100 px-2.5 py-0.5 rounded-full font-semibold uppercase tracking-wide">
                           {skill.proficiency}
                         </span>
                       </div>
-                      <p className="font-semibold text-gray-800 text-sm">{skill.skillName}</p>
+                      <p className="font-bold text-gray-800 text-base">{skill.skillName}</p>
                       {skill.notes && (
-                        <p className="text-xs text-gray-600 mt-1 italic">"{skill.notes}"</p>
+                        <p className="text-sm text-gray-600 mt-1.5 italic border-l-2 border-gray-200 pl-2">"{skill.notes}"</p>
                       )}
-                      <p className="text-[10px] text-gray-400 mt-1">
+                      <p className="text-[11px] font-medium text-gray-400 mt-3 uppercase tracking-wider">
                         {skill.term && `${skill.term} • `}{skill.year}
                       </p>
                     </div>
@@ -741,13 +866,13 @@ const TransferredAlumni = () => {
               )}
             </div>
 
-            <div className="p-4 border-t border-gray-100 flex justify-end">
+            <div className="px-6 py-4 border-t bg-white flex justify-end">
               <button
                 onClick={() => {
                   setSkillsPreviewStudent(null);
                   setSkillsPreviewList([]);
                 }}
-                className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                className="bg-gray-100 hover:bg-gray-200 text-gray-800 font-medium px-5 py-2.5 rounded-lg text-sm transition"
               >
                 Close
               </button>
@@ -758,128 +883,124 @@ const TransferredAlumni = () => {
 
       {/* ============ ALUMNI RE-ADMIT MODAL ============ */}
       {showReturnModal && selectedAlumnus && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-2xl font-bold text-gray-800">Re-admit from Alumni</h2>
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b bg-gradient-to-r from-gray-50 to-white flex justify-between items-center">
+              <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <FiUserPlus className="text-blue-600" /> Re-admit from Alumni
+              </h2>
               <button
                 onClick={() => setShowReturnModal(false)}
-                className="text-gray-500 hover:text-gray-700"
+                className="text-gray-400 hover:text-gray-700 hover:bg-gray-100 p-2 rounded-full transition"
               >
-                <FiX className="w-6 h-6" />
+                <FiX className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="mb-4 p-3 bg-blue-50 rounded-lg flex items-start gap-2 border border-blue-200">
-              <FiInfo className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
-              <div className="text-sm text-blue-800">
-                <p className="font-semibold">{selectedAlumnus.name}</p>
-                <p>Current Status: Alumni ({selectedAlumnus.graduationClass || selectedAlumnus.class})</p>
-                <p>
-                  Graduated:{' '}
-                  {new Date(selectedAlumnus.graduatedAt || selectedAlumnus.createdAt).toLocaleDateString()}
-                </p>
-                <p className="text-xs text-blue-600 mt-1">
-                  <strong>Note:</strong> This student will be re-admitted to the highest class:{' '}
-                  <strong>{getHighestClass()}</strong>
-                </p>
+            <div className="p-6 overflow-y-auto flex-1 space-y-5">
+              <div className="p-4 bg-blue-50 rounded-xl flex items-start gap-3 border border-blue-100">
+                <FiInfo className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
+                <div className="text-sm text-blue-900">
+                  <p className="font-bold text-base">{selectedAlumnus.name}</p>
+                  <p className="mt-1">Current Status: Alumni ({selectedAlumnus.graduationClass || selectedAlumnus.class})</p>
+                  <p>Graduated: {new Date(selectedAlumnus.graduatedAt || selectedAlumnus.createdAt).toLocaleDateString()}</p>
+                  <p className="text-xs text-blue-700 mt-2 font-medium bg-blue-100/50 p-2 rounded">
+                    <strong>Note:</strong> This student will be re-admitted to the highest class: <strong>{getHighestClass()}</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-gray-700 font-medium text-sm mb-1.5">Re-admission Year *</label>
+                  <select
+                    value={returnYear}
+                    onChange={(e) => setReturnYear(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Select Year</option>
+                    {(() => {
+                      const graduationYear = new Date(selectedAlumnus.graduatedAt || selectedAlumnus.createdAt).getFullYear();
+                      const currentYear = new Date().getFullYear();
+                      const years = [];
+                      for (let y = graduationYear; y <= currentYear; y++) years.push(y);
+                      return years.map((y) => (
+                        <option key={y} value={y}>{y}</option>
+                      ));
+                    })()}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-gray-700 font-medium text-sm mb-1.5">Re-admit to Class *</label>
+                  <select
+                    value={returnClass}
+                    onChange={(e) => setReturnClass(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Select Class</option>
+                    <option value={getHighestClass()} className="font-semibold text-blue-600">
+                      {getHighestClass()} (Highest Class - Recommended)
+                    </option>
+                    {availableClasses
+                      .filter((cls) => cls !== getHighestClass())
+                      .map((cls) => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))}
+                  </select>
+                  <p className="text-xs text-blue-600 mt-1.5 flex items-center gap-1 font-medium">
+                    <FiInfo /> Returning students typically re-join the highest class: {getHighestClass()}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-gray-700 font-medium text-sm mb-1.5">
+                    Reason for Re-admission (Optional)
+                  </label>
+                  <textarea
+                    value={returnReason}
+                    onChange={(e) => setReturnReason(e.target.value)}
+                    placeholder="Why is this student returning after graduation?"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+                    rows="3"
+                  />
+                </div>
+
+                <div className="p-4 bg-green-50 rounded-xl border border-green-100">
+                  <p className="text-sm text-green-900 font-bold mb-2">What happens next?</p>
+                  <ul className="text-xs text-green-800 list-disc list-inside space-y-1.5">
+                    <li>Removed from the alumni list</li>
+                    <li>Reactivated as a current student</li>
+                    <li>Placed in {returnClass || getHighestClass()}</li>
+                    <li>Retains all academic history</li>
+                    <li>A record of this re-admission is kept</li>
+                  </ul>
+                </div>
               </div>
             </div>
 
-            <div className="space-y-4">
-              <div>
-                <label className="block text-gray-700 font-medium mb-2">Re-admission Year *</label>
-                <select
-                  value={returnYear}
-                  onChange={(e) => setReturnYear(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="">Select Year</option>
-                  {(() => {
-                    const graduationYear = new Date(selectedAlumnus.graduatedAt || selectedAlumnus.createdAt).getFullYear();
-                    const currentYear = new Date().getFullYear();
-                    const years = [];
-                    for (let y = graduationYear; y <= currentYear; y++) years.push(y);
-                    return years.map((y) => (
-                      <option key={y} value={y}>{y}</option>
-                    ));
-                  })()}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-gray-700 font-medium mb-2">Re-admit to Class *</label>
-                <select
-                  value={returnClass}
-                  onChange={(e) => setReturnClass(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="">Select Class</option>
-                  <option value={getHighestClass()} className="font-semibold text-blue-600">
-                    {getHighestClass()} (Highest Class - Recommended)
-                  </option>
-                  {availableClasses
-                    .filter((cls) => cls !== getHighestClass())
-                    .map((cls) => (
-                      <option key={cls} value={cls}>{cls}</option>
-                    ))}
-                </select>
-                <p className="text-xs text-blue-500 mt-1">
-                  <FiInfo className="inline mr-1" />
-                  Students returning after graduation typically re-join the highest class:{' '}
-                  <strong>{getHighestClass()}</strong>
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-gray-700 font-medium mb-2">
-                  Reason for Re-admission (Optional)
-                </label>
-                <textarea
-                  value={returnReason}
-                  onChange={(e) => setReturnReason(e.target.value)}
-                  placeholder="Why is this student returning after graduation?"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  rows="3"
-                />
-              </div>
-
-              <div className="p-3 bg-green-50 rounded-lg border border-green-200">
-                <p className="text-sm text-green-800">
-                  <strong>What happens when you re-admit a student?</strong>
-                </p>
-                <ul className="text-xs text-green-700 mt-2 list-disc list-inside space-y-1">
-                  <li>Removed from the alumni list</li>
-                  <li>Reactivated as a current student</li>
-                  <li>Placed in the highest class ({getHighestClass()})</li>
-                  <li>Retains all academic history</li>
-                  <li>A record of this re-admission is kept</li>
-                </ul>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 mt-6">
+            <div className="px-6 py-4 border-t bg-gray-50 flex flex-col sm:flex-row gap-3">
+              <button
+                onClick={() => setShowReturnModal(false)}
+                className="flex-1 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 px-4 py-2.5 rounded-lg font-medium transition order-2 sm:order-1"
+              >
+                Cancel
+              </button>
               <button
                 onClick={confirmReturn}
                 disabled={isProcessing || !returnYear || !returnClass}
-                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-lg font-medium flex items-center justify-center gap-2 disabled:opacity-50 transition order-1 sm:order-2"
               >
                 {isProcessing ? (
                   <>
                     <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                    PROCESSING...
+                    Processing…
                   </>
                 ) : (
                   <>
-                    <FiUserPlus className="w-4 h-4" /> RE-ADMIT STUDENT
+                    <FiUserPlus className="w-4 h-4" /> Re-admit Student
                   </>
                 )}
-              </button>
-              <button
-                onClick={() => setShowReturnModal(false)}
-                className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-700 px-4 py-2 rounded-lg"
-              >
-                CANCEL
               </button>
             </div>
           </div>

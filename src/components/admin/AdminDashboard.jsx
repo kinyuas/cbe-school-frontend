@@ -1,5 +1,5 @@
 // src/components/admin/AdminDashboard.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Layout from '../common/Layout';
 import api from '../../services/api';
 import AddPupilModal from '../modals/AddPupilModal';
@@ -9,9 +9,14 @@ import {
   FiUsers, FiUserCheck, FiCalendar, FiBookOpen, FiFileText, 
   FiBarChart2, FiAward, FiTrendingUp, FiTarget, FiPlus, 
   FiEdit3, FiPrinter, FiClock, FiMapPin, FiRefreshCw, 
-  FiUser, FiMail, FiPhone, FiBriefcase, FiExternalLink, FiGlobe
+  FiUser, FiMail, FiPhone, FiBriefcase, FiExternalLink, FiGlobe, FiWifiOff, FiAlertCircle
 } from 'react-icons/fi';
 import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+// Shared hook: only its network info (slow 2G check) is used here; the
+// local useDeviceDetection below still drives the layout.
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
 
 // ===== AI Device Detection Hook =====
 const useDeviceDetection = () => {
@@ -76,6 +81,67 @@ const useResponsiveClasses = (deviceInfo) => {
 };
 
 /* ============================================================
+   Cache settings (same React Query approach as the teacher and bursar pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+
+// Admin cache entries are keyed by the signed-in user, so one account never
+// sees another account's saved data on a shared computer.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+// On very slow (2G) connections: load once, then refetch only on Refresh
+// or after a change, instead of on every visit / window focus.
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+// No connection or a server error: worth keeping the saved copy for.
+// ("No access" / "not found" are real answers; the old code showed them as empty.)
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+/* ---------- Small status UI ---------- */
+const SavedDataNotice = ({ offline, savedAt, sections }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-2 text-sm flex items-center gap-2 mb-4">
+    <FiWifiOff className="w-4 h-4 flex-shrink-0" />
+    <span>
+      {sections && sections.length > 0
+        ? `Couldn't refresh ${sections.join(', ')} — showing the last saved figures.`
+        : `${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. The latest changes may not be included.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, what, onRetry }) => (
+  <div className="text-center py-16">
+    {offline
+      ? <FiWifiOff className="w-14 h-14 mx-auto text-amber-500 mb-3" />
+      : <FiAlertCircle className="w-14 h-14 mx-auto text-red-500 mb-3" />}
+    <h3 className="font-bold text-gray-800 mb-1">{offline ? "You're offline" : `Could not load ${what}`}</h3>
+    <p className="text-sm text-gray-500 mb-4">
+      {offline
+        ? `There is no saved copy of the ${what} yet. Connect to the internet, then try again.`
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+      Try again
+    </button>
+  </div>
+);
+
+/* ============================================================
    ✅ Compute Skills Coverage from real skills data
    ============================================================ */
 const computeSkillsCoverage = async (pupils, classes, year) => {
@@ -85,6 +151,7 @@ const computeSkillsCoverage = async (pupils, classes, year) => {
   if (activeClasses.length === 0) return 0;
 
   const pupilIdsWithSkills = new Set();
+  let unreachable = 0; // class requests that got no answer
 
   await Promise.all(
     activeClasses.map(async (cls) => {
@@ -101,160 +168,199 @@ const computeSkillsCoverage = async (pupils, classes, year) => {
         });
       } catch (e) {
         // ignore individual class failures
+        if (isTransient(e)) unreachable++;
       }
     })
   );
 
+  // No class could be reached at all: report it, so the last known
+  // coverage is kept instead of dropping to 0%.
+  if (unreachable === activeClasses.length) throw new Error('Skills summary unreachable');
+
   return Math.round((pupilIdsWithSkills.size / pupils.length) * 100);
+};
+
+/* ============================================================
+   Fetcher — same requests as the old loadDashboardData().
+   A section that can't be reached keeps its last saved figures
+   (it used to drop to 0); if nothing at all can be reached it
+   throws, so React Query keeps the whole saved dashboard.
+   ============================================================ */
+const DASHBOARD_SOURCES = [
+  { field: 'pupils', url: '/pupils?limit=5000', label: 'students' },
+  { field: 'teachers', url: '/teachers', label: 'teachers' },
+  { field: 'events', url: '/events', label: 'events' },
+  { field: 'exams', url: '/exams', label: 'exams' },
+  { field: 'alumni', url: '/alumni', label: 'graduates' },
+  { field: 'transferred', url: '/transferred', label: 'transfers' },
+  { field: 'globals', url: '/public/scholarships-events', label: 'scholarships' },
+];
+
+const fetchAdminDashboard = async (prev) => {
+  const failed = [];
+
+  // 1. Fetch school settings
+  let school = null;
+  try {
+    const res = await api.get('/school/settings');
+    if (res.data?.success && res.data?.data) school = res.data.data;
+  } catch (e) {
+    if (isTransient(e)) {
+      failed.push('school settings');
+      school = prev?.school ?? null;
+    }
+  }
+
+  const currentYear = school?.currentYear || new Date().getFullYear();
+  const schoolClasses = school?.classes || [];
+
+  // 2. Fetch all data in parallel
+  const lists = {};
+  await Promise.all(DASHBOARD_SOURCES.map(async ({ field, url, label }) => {
+    try {
+      const res = await api.get(url);
+      lists[field] = res.data?.data || [];
+    } catch (e) {
+      if (isTransient(e)) {
+        failed.push(label);
+        lists[field] = prev?.[field] ?? [];
+      } else {
+        lists[field] = [];
+      }
+    }
+  }));
+
+  if (failed.length === DASHBOARD_SOURCES.length + 1) {
+    throw new Error('Could not reach the server');
+  }
+
+  // 3. Compute skills coverage
+  let skillsCoverage = 0;
+  try {
+    skillsCoverage = await computeSkillsCoverage(lists.pupils, schoolClasses, currentYear);
+  } catch (e) {
+    console.error('Skills coverage compute failed:', e);
+    skillsCoverage = prev?.skillsCoverage ?? 0;
+    failed.push('skills coverage');
+  }
+
+  return { school, ...lists, skillsCoverage, failed };
+};
+
+/* ============================================================
+   Pure derivation — same rules as the old loadDashboardData()
+   ============================================================ */
+const computeAdminDashboard = (bundle) => {
+  const {
+    school = null, pupils = [], teachers = [], events = [], exams = [],
+    alumni = [], transferred = [], globals = [], skillsCoverage = 0,
+  } = bundle || {};
+
+  const now = new Date();
+
+  // Limit to 2 items max
+  const activeExams = exams
+    .filter(exam => !exam.endDateTime || new Date(exam.endDateTime) >= now)
+    .sort((a, b) => new Date(a.startDateTime) - new Date(b.startDateTime))
+    .slice(0, 2);
+
+  const allEvents = [...events]
+    .sort((a, b) => {
+      const dateA = a.date ? new Date(a.date) : new Date(0);
+      const dateB = b.date ? new Date(b.date) : new Date(0);
+      return dateB - dateA;
+    })
+    .slice(0, 2);
+
+  const recentGlobals = [...globals]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, 2);
+
+  return {
+    schoolName: school?.schoolName || school?.name || 'School',
+    schoolMotto: school?.motto || 'Excellence in Education',
+    recentStudents: pupils.slice(0, 5),
+    recentTeachers: teachers.slice(0, 5),
+    upcomingExams: activeExams,
+    upcomingEvents: allEvents,
+    globalItems: recentGlobals,
+    stats: {
+      learners:        pupils.length,
+      teachers:        teachers.length,
+      events:          events.length,
+      exams:           exams.length,
+      alumni:          alumni.length,
+      transferred:     transferred.length,
+      skillsCoverage,
+    },
+  };
 };
 
 const AdminDashboard = () => {
   const deviceInfo = useDeviceDetection();
   const responsive = useResponsiveClasses(deviceInfo);
-  
-  const [stats, setStats] = useState({
-    learners: 0,
-    teachers: 0,
-    events: 0,
-    exams: 0,
-    alumni: 0,
-    transferred: 0,
-    skillsCoverage: 0
-  });
-  
-  const [recentStudents, setRecentStudents] = useState([]);
-  const [recentTeachers, setRecentTeachers] = useState([]);
-  const [upcomingExams, setUpcomingExams] = useState([]);
-  const [upcomingEvents, setUpcomingEvents] = useState([]);
-  const [globalItems, setGlobalItems] = useState([]); 
-  
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [schoolName, setSchoolName] = useState('School');
-  const [schoolMotto, setSchoolMotto] = useState('Excellence in Education');
-  
+  const queryClient = useQueryClient();
+  const scope = useCacheScope();
+
+  /* ---------- Slow-network gate ---------- */
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+
   const [showAddStudentModal, setShowAddStudentModal] = useState(false);
   const [showAddTeacherModal, setShowAddTeacherModal] = useState(false);
 
-  useEffect(() => {
-    loadDashboardData();
-  }, []);
+  /* ---------- Dashboard data (cached — replaces loadDashboardData) ---------- */
+  const dashboardKey = adminKey(scope, 'dashboard');
+  const {
+    data: bundle,
+    isLoading,
+    isFetching,
+    isError,
+    isPaused,
+    dataUpdatedAt,
+    refetch,
+  } = useQuery({
+    queryKey: dashboardKey,
+    // The last good copy is passed in so a section that fails keeps its figures
+    queryFn: () => fetchAdminDashboard(queryClient.getQueryData(dashboardKey)),
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
 
-  const loadDashboardData = async () => {
-    setLoading(true);
-    try {
-      // 1. Fetch school settings
-      const schoolResponse = await api
-        .get('/school/settings')
-        .catch(() => ({ data: { data: {} } }));
+  const {
+    schoolName, schoolMotto, stats,
+    recentStudents, recentTeachers, upcomingExams, upcomingEvents, globalItems,
+  } = useMemo(() => computeAdminDashboard(bundle), [bundle]);
 
-      let currentTerm = 'Term 1';
-      let currentYear = new Date().getFullYear();
-      let schoolClasses = [];
+  const loading = isLoading;
+  const refreshing = isFetching;
+  const offline = isPaused || isOffline();
+  const staleSections = bundle?.failed || EMPTY_LIST;
+  const showSavedNotice = !!bundle && (isError || isPaused || staleSections.length > 0);
 
-      if (schoolResponse.data?.success && schoolResponse.data?.data) {
-        const school = schoolResponse.data.data;
-        setSchoolName(school.schoolName || school.name || 'School');
-        setSchoolMotto(school.motto || 'Excellence in Education');
-        currentTerm = school.currentTerm || 'Term 1';
-        currentYear = school.currentYear || new Date().getFullYear();
-        schoolClasses = school.classes || [];
-      }
-
-      // 2. Fetch all data in parallel
-      const [
-        pupilsResponse,
-        teachersResponse,
-        eventsResponse,
-        examsResponse,
-        alumniResponse,
-        transferredResponse,
-        globalResponse
-      ] = await Promise.all([
-        api.get('/pupils?limit=5000').catch(() => ({ data: { data: [] } })),
-        api.get('/teachers').catch(() => ({ data: { data: [] } })),
-        api.get('/events').catch(() => ({ data: { data: [] } })),
-        api.get('/exams').catch(() => ({ data: { data: [] } })),
-        api.get('/alumni').catch(() => ({ data: { data: [] } })),
-        api.get('/transferred').catch(() => ({ data: { data: [] } })),
-        api.get('/public/scholarships-events').catch(() => ({ data: { data: [] } }))
-      ]);
-
-      const pupils       = pupilsResponse.data?.data || [];
-      const teachers     = teachersResponse.data?.data || [];
-      const events       = eventsResponse.data?.data || [];
-      const exams        = examsResponse.data?.data || [];
-      const alumni       = alumniResponse.data?.data || [];
-      const transferred  = transferredResponse.data?.data || [];
-      const globals      = globalResponse.data?.data || [];
-
-      // 3. Compute skills coverage
-      let coverage = 0;
-      try {
-        coverage = await computeSkillsCoverage(pupils, schoolClasses, currentYear);
-      } catch (e) {
-        console.error('Skills coverage compute failed:', e);
-      }
-
-      setRecentStudents(pupils.slice(0, 5));
-      setRecentTeachers(teachers.slice(0, 5));
-      
-      const now = new Date();
-      
-      // Limit to 2 items max
-      const activeExams = exams
-        .filter(exam => !exam.endDateTime || new Date(exam.endDateTime) >= now)
-        .sort((a, b) => new Date(a.startDateTime) - new Date(b.startDateTime))
-        .slice(0, 2);
-      
-      const allEvents = [...events]
-        .sort((a, b) => {
-          const dateA = a.date ? new Date(a.date) : new Date(0);
-          const dateB = b.date ? new Date(b.date) : new Date(0);
-          return dateB - dateA;
-        })
-        .slice(0, 2);
-
-      const recentGlobals = [...globals]
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .slice(0, 2);
-      
-      setUpcomingExams(activeExams);
-      setUpcomingEvents(allEvents);
-      setGlobalItems(recentGlobals);
-      
-      setStats({
-        learners:        pupils.length,
-        teachers:        teachers.length,
-        events:          events.length,
-        exams:           exams.length,
-        alumni:          alumni.length,
-        transferred:     transferred.length,
-        skillsCoverage:  coverage
-      });
-      
-    } catch (error) {
-      console.error('Error loading dashboard data:', error);
-      toast.error('Failed to load dashboard data');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const handleRefresh = async () => {
+    if (isOffline()) return toast.error("You're offline — showing saved data");
+    const result = await refetch();
+    if (result.isError || result.data?.failed?.length) {
+      toast.error('Some figures could not be refreshed — showing saved data');
+    } else {
+      toast.success('Dashboard refreshed');
     }
   };
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await loadDashboardData();
-    toast.success('Dashboard refreshed');
-  };
+  // After a change: mark the dashboard (and the shared student list used by
+  // the Students and Modify Results pages) as out of date so they refetch.
+  const refreshAfterChange = (...parts) =>
+    parts.forEach((p) => queryClient.invalidateQueries({ queryKey: adminKey(scope, p) }));
 
   const handleAddStudent = async (studentData) => {
+    if (isOffline()) return toast.error("You're offline — student NOT added. Reconnect and try again.");
     try {
       const response = await api.post('/pupils', studentData);
       if (response.data.success) {
         toast.success('Student added successfully');
         setShowAddStudentModal(false);
-        loadDashboardData();
+        refreshAfterChange('dashboard', 'pupils');
       } else {
         toast.error(response.data.message || 'Failed to add student');
       }
@@ -264,12 +370,13 @@ const AdminDashboard = () => {
   };
 
   const handleAddTeacher = async (teacherData) => {
+    if (isOffline()) return toast.error("You're offline — teacher NOT added. Reconnect and try again.");
     try {
       const response = await api.post('/teachers', teacherData);
       if (response.data.success) {
         toast.success(`Teacher added successfully. Login password: ${teacherData.tscNumber.slice(-6)}`);
         setShowAddTeacherModal(false);
-        loadDashboardData();
+        refreshAfterChange('dashboard');
       } else {
         toast.error(response.data.message || 'Failed to add teacher');
       }
@@ -302,6 +409,15 @@ const AdminDashboard = () => {
     );
   }
 
+  // Error screen only when nothing is cached. With a saved copy we render it.
+  if (!bundle) {
+    return (
+      <Layout title="Control Panel" subtitle="CBE - Competency Based Education">
+        <LoadProblem offline={offline} what="dashboard" onRetry={() => refetch()} />
+      </Layout>
+    );
+  }
+
   const statCards = [
     { title: 'Students', value: stats.learners, icon: FiUsers, color: 'text-blue-500', link: '/admin/pupils' },
     { title: 'Teachers', value: stats.teachers, icon: FiUserCheck, color: 'text-green-500', link: '/admin/teachers' },
@@ -327,6 +443,15 @@ const AdminDashboard = () => {
           {refreshing ? 'Refreshing...' : 'Refresh Dashboard'}
         </button>
       </div>
+
+      {/* Offline / server unreachable / a section failed: we are showing saved figures */}
+      {showSavedNotice && (
+        <SavedDataNotice
+          offline={offline}
+          savedAt={dataUpdatedAt}
+          sections={isError || isPaused ? null : staleSections}
+        />
+      )}
 
       <div className={`bg-gradient-to-r from-green-600 to-blue-600 text-white rounded-xl ${deviceInfo.isMobile ? 'p-3' : 'p-4'} mb-6`}>
         <div className={`flex ${deviceInfo.isMobile ? 'flex-col gap-2' : 'items-center justify-between'}`}>

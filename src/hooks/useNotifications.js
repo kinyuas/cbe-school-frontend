@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import api from '../services/api';
 
-const POLL_MS = 60000; // 60 s (was 30 s — reduces log spam)
+const POLL_MS = 10000; 
 
 export default function useNotifications({ enabled = true } = {}) {
   const [unread, setUnread] = useState(0);
@@ -14,7 +14,9 @@ export default function useNotifications({ enabled = true } = {}) {
     if (!enabled) return;
     try {
       const res = await api.get('/notifications/count', { timeout: 10000 });
-      if (res.data?.success) setUnread(res.data.unread || 0);
+      if (res.data?.success) {
+        setUnread(res.data.unread || 0);
+      }
     } catch (_) {}
   }, [enabled]);
 
@@ -23,38 +25,36 @@ export default function useNotifications({ enabled = true } = {}) {
     setLoading(true);
     try {
       const res = await api.get(`/notifications?limit=${limit}`, { timeout: 15000 });
-      if (res.data?.success) setItems(res.data.data || []);
+      if (res.data?.success) {
+        const list = (res.data.data || []).filter(n => !n.read);
+        setItems(list);
+        setUnread(list.length);
+      }
     } catch (_) {}
     finally { setLoading(false); }
   }, [enabled]);
 
   const markRead = useCallback(async (id) => {
+    setItems((prev) => prev.filter((n) => n._id !== id));
+    setUnread((u) => Math.max(0, u - 1));
     try {
-      setItems((prev) => prev.map((n) => (n._id === id ? { ...n, read: true } : n)));
-      setUnread((u) => Math.max(0, u - 1));
       await api.patch(`/notifications/${id}/read`);
-    } catch (_) {
-      fetchCount();
-    }
-  }, [fetchCount]);
+    } catch (_) {}
+  }, []);
 
   const markAllRead = useCallback(async () => {
+    setItems([]);
+    setUnread(0);
     try {
-      setItems((prev) => prev.map((n) => ({ ...n, read: true })));
-      setUnread(0);
       await api.patch('/notifications/read-all');
-    } catch (_) {
-      fetchCount();
-    }
-  }, [fetchCount]);
+    } catch (_) {}
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
     fetchCount();
     timerRef.current = setInterval(fetchCount, POLL_MS);
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
+    return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [enabled, fetchCount]);
 
   return { unread, items, loading, fetchCount, fetchList, markRead, markAllRead };

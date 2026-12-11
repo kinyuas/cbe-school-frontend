@@ -36,7 +36,7 @@ export default function NotificationsPage() {
   }, [fetchList]);
 
   const handleClick = async (n) => {
-    if (!n.read) await markRead(n._id);
+    await markRead(n._id);     // removes from list + decrements badge
     if (n.link) navigate(n.link);
   };
 

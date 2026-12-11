@@ -6,6 +6,63 @@ import {
   FiSend, FiUsers, FiDollarSign, FiInfo,
   FiAlertCircle, FiRefreshCw, FiBarChart2, FiCheckCircle,
 } from 'react-icons/fi';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
+
+// ============================================================
+// CACHE SETTINGS (same React Query approach as the other pages)
+// ============================================================
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const SMS_POLL_MS = 60_000;              // credit balance re-check while this panel is open
+const EMPTY_LIST = [];
+
+// Admin cache entries are keyed by the signed-in user; 'school-settings' and
+// 'exams' are shared with the other admin pages.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+// Very slow (2G) connection: load once, then refetch only on demand
+const useSlowNet = () => {
+  const { isLowEnd, networkType } = useNetworkInfo();
+  return isLowEnd && ['slow-2g', '2g'].includes(networkType);
+};
+
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+// Same requests as before; they throw on failure so the last good copy is kept.
+const fetchSchoolSettings = async () => {
+  const res = await api.get('/school/settings');
+  if (!(res.data?.success && res.data?.data)) throw new Error(res.data?.message || 'Failed to load classes');
+  return res.data.data;
+};
+
+const fetchExams = async () => {
+  const res = await api.get('/exams');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load exams');
+  return res.data.data || [];
+};
+
+const fetchSmsAccountInfo = async () => {
+  try {
+    const res = await api.get('/sms/account-info');
+    if (!res.data?.success) throw new Error(res.data?.message || 'Account info unavailable');
+    return res.data.data;
+  } catch (e) {
+    console.warn('Account info failed', e.message);
+    throw e;
+  }
+};
 
 // ============================================================
 // HELPERS
@@ -43,6 +100,7 @@ const SubmitPaymentModal = ({ onClose, onSuccess }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isOffline()) return toast.error("You're offline — payment NOT submitted. Reconnect and try again.");
     setLoading(true);
     try {
       const res = await api.post('/sms/submit-payment', {
@@ -144,9 +202,31 @@ const CreditBanner = ({ accountInfo, onRefresh, onSubmitPaymentClick }) => {
 // RESULTS TAB
 // ============================================================
 const ResultsTab = ({ accountInfo, onAfterSend }) => {
-  const [classes, setClasses] = useState([]);
-  const [exams, setExams] = useState([]);
-  const [loadingFilters, setLoadingFilters] = useState(true);
+  // Classes + exams (cached — replaces the load-on-mount effect)
+  const scope = useCacheScope();
+  const slowNet = useSlowNet();
+  const settingsQuery = useQuery({
+    queryKey: adminKey(scope, 'school-settings'),
+    queryFn: fetchSchoolSettings,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const examsQuery = useQuery({
+    queryKey: adminKey(scope, 'exams'),
+    queryFn: fetchExams,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const classes = useMemo(() => (settingsQuery.data?.classes || [])
+    .filter((c) => c.isActive !== false)
+    .map((c) => c.name)
+    .sort((a, b) => classOrder(a) - classOrder(b)), [settingsQuery.data]);
+  const exams = examsQuery.data ?? EMPTY_LIST;
+  const loadingClasses = settingsQuery.isLoading;
+  const loadingExams = examsQuery.isLoading;
+  const offline = settingsQuery.isPaused || examsQuery.isPaused || isOffline();
+  const classesUnavailable = settingsQuery.data === undefined && (settingsQuery.isError || settingsQuery.isPaused);
+  const examsUnavailable = examsQuery.data === undefined && (examsQuery.isError || examsQuery.isPaused);
   const [loadingEstimate, setLoadingEstimate] = useState(false);
   const [sending, setSending] = useState(false);
 
@@ -160,35 +240,6 @@ const ResultsTab = ({ accountInfo, onAfterSend }) => {
   const [examWeights, setExamWeights] = useState({});
 
   const [estimate, setEstimate] = useState(null);
-
-  // ---- Load classes + exams on mount ----
-  useEffect(() => {
-    (async () => {
-      setLoadingFilters(true);
-      try {
-        const [schoolRes, examsRes] = await Promise.all([
-          api.get('/school/settings'),
-          api.get('/exams'),
-        ]);
-
-        if (schoolRes.data?.success) {
-          const active = (schoolRes.data.data.classes || [])
-            .filter((c) => c.isActive !== false)
-            .map((c) => c.name)
-            .sort((a, b) => classOrder(a) - classOrder(b));
-          setClasses(active);
-        }
-
-        if (examsRes.data?.success) {
-          setExams(examsRes.data.data || []);
-        }
-      } catch (e) {
-        toast.error('Failed to load classes/exams');
-      } finally {
-        setLoadingFilters(false);
-      }
-    })();
-  }, []);
 
   // ---- Available exams filtered by term + year, sorted by date desc ----
   const availableExams = useMemo(() => {
@@ -283,6 +334,7 @@ const ResultsTab = ({ accountInfo, onAfterSend }) => {
   const handleSend = async () => {
     if (!selectedExamNames.length) return toast.error('Select at least one exam');
     if (!isWholeSchool && selectedClasses.length === 0) return toast.error('Select at least one class or enable Whole School');
+    if (isOffline()) return toast.error("You're offline — no SMS sent. Reconnect and try again.");
     if (!estimate) return toast.error('Wait for the cost estimate');
 
     if (!window.confirm(
@@ -365,10 +417,10 @@ const ResultsTab = ({ accountInfo, onAfterSend }) => {
               </button>
             </div>
             <div className="max-h-48 overflow-y-auto border rounded-lg p-2 grid grid-cols-2 md:grid-cols-3 gap-1">
-              {loadingFilters ? (
+              {loadingClasses ? (
                 <p className="text-xs text-gray-400 col-span-3 py-2">Loading classes...</p>
               ) : classes.length === 0 ? (
-                <p className="text-xs text-gray-400 col-span-3 py-2">No active classes</p>
+                <p className="text-xs text-gray-400 col-span-3 py-2">{classesUnavailable ? (offline ? "You're offline — classes haven't been loaded on this device yet" : "Couldn't load classes") : 'No active classes'}</p>
               ) : classes.map((c) => (
                 <label key={c} className="flex items-center gap-1.5 text-xs px-1 py-1 hover:bg-gray-50 rounded cursor-pointer">
                   <input
@@ -444,11 +496,13 @@ const ResultsTab = ({ accountInfo, onAfterSend }) => {
           </button>
         </div>
         <div className="max-h-52 overflow-y-auto border rounded-lg divide-y">
-          {loadingFilters ? (
+          {loadingExams ? (
             <p className="text-xs text-gray-400 text-center py-3">Loading exams...</p>
           ) : availableExams.length === 0 ? (
             <p className="text-xs text-gray-400 text-center py-3">
-              No exams found for {selectedTerm} {selectedYear}
+              {examsUnavailable
+                ? (offline ? "You're offline — exams haven't been loaded on this device yet" : "Couldn't load exams")
+                : `No exams found for ${selectedTerm} ${selectedYear}`}
             </p>
           ) : availableExams.map((exam) => (
             <label
@@ -619,6 +673,7 @@ const ComposerTab = ({ accountInfo, onAfterSend }) => {
 
   const handleSend = async () => {
     if (!message.trim()) return toast.error('Enter a message');
+    if (isOffline()) return toast.error("You're offline — no SMS sent. Reconnect and try again.");
     if (!estimate) return toast.error('Wait for cost estimate');
 
     if (!window.confirm(`Send ${estimate.totalSmsParts} SMS (≈ KSH ${estimate.totalCost.toFixed(2)})?`)) {
@@ -735,21 +790,28 @@ const ComposerTab = ({ accountInfo, onAfterSend }) => {
 // ============================================================
 const SmsComposer = () => {
   const [activeTab, setActiveTab] = useState('composer'); // composer | results
-  const [accountInfo, setAccountInfo] = useState(null);
+  // SMS credit balance (cached, re-checked every minute while open — replaces loadAccountInfo's fetch)
+  const scope = useCacheScope();
+  const slowNet = useSlowNet();
+  const accountQuery = useQuery({
+    queryKey: adminKey(scope, 'sms-account-info'),
+    queryFn: fetchSmsAccountInfo,
+    ...cacheOptions(slowNet),
+    refetchInterval: slowNet ? false : SMS_POLL_MS,
+    placeholderData: (prev) => prev,
+  });
+  const accountInfo = accountQuery.data ?? null;
   
   // 🆕 Modal state
   const [showPaymentModal, setShowPaymentModal] = useState(false);
 
-  const loadAccountInfo = async () => {
-    try {
-      const res = await api.get('/sms/account-info');
-      if (res.data?.success) setAccountInfo(res.data.data);
-    } catch (e) {
-      console.warn('Account info failed', e.message);
+  const loadAccountInfo = () => {
+    if (isOffline()) {
+      toast.error("You're offline — showing the last saved balance");
+      return;
     }
+    accountQuery.refetch();
   };
-
-  useEffect(() => { loadAccountInfo(); }, []);
 
   const tabs = [
     { key: 'composer', label: 'Common Message (Broadcast)', icon: FiSend },

@@ -15,18 +15,16 @@ const toLocalDigits = (raw) => {
 
 const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
   const [formData, setFormData] = useState({
+    title: 'mr', department: '',
     name: '', subject: '', email: '', phone: '', tscNumber: '',
     classAssigned: '', streamAssigned: '', canRecordSkills: true
   });
 
-  // 🆕 Local 9-digit phone state
   const [phoneLocal, setPhoneLocal] = useState('');
-
   const [availableClasses, setAvailableClasses] = useState([]);
   const [loadingClasses, setLoadingClasses] = useState(false);
   const [availableStreams, setAvailableStreams] = useState([]);
 
-  // UI State for error handling
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorField, setErrorField] = useState('');
@@ -68,7 +66,6 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
     }
   };
 
-  // 🆕 Phone handler
   const handlePhoneChange = (e) => {
     const digits = String(e.target.value).replace(/\D/g, '').slice(0, 9);
     setPhoneLocal(digits);
@@ -91,10 +88,13 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
       return setErrorMsg('Phone number must be 9 digits after +254');
     }
 
+    if (formData.title === 'hod' && !formData.department) {
+      return setErrorMsg('Please select a department for the HOD.');
+    }
+
     setSaving(true);
 
     try {
-      // Ensure the payload always uses the +254-prefixed phone
       const payload = {
         ...formData,
         phone: phoneLocal ? `+254${phoneLocal}` : '',
@@ -102,8 +102,8 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
 
       await onSave(payload);
 
-      // Only clear data IF successful
       setFormData({
+        title: 'mr', department: '',
         name: '', subject: '', email: '', phone: '', tscNumber: '',
         classAssigned: '', streamAssigned: '', canRecordSkills: true
       });
@@ -127,10 +127,15 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : value
-    }));
+    
+    if (name === 'title' && value !== 'hod') {
+      setFormData(prev => ({ ...prev, title: value, department: '' }));
+    } else {
+      setFormData(prev => ({
+        ...prev,
+        [name]: type === 'checkbox' ? checked : value
+      }));
+    }
 
     if (errorMsg) {
       setErrorMsg('');
@@ -145,6 +150,7 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
 
   const handleCancel = () => {
     setFormData({
+      title: 'mr', department: '',
       name: '', subject: '', email: '', phone: '', tscNumber: '',
       classAssigned: '', streamAssigned: '', canRecordSkills: true
     });
@@ -177,6 +183,30 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
 
         <form onSubmit={handleSubmit}>
           <div className="space-y-4">
+            
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-gray-700 font-medium mb-2">Title / Designation *</label>
+                <select name="title" value={formData.title} onChange={handleChange} className="input-field w-full" required>
+                  {TITLE_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              {formData.title === 'hod' && (
+                <div>
+                  <label className="block text-gray-700 font-medium mb-2">HOD Department *</label>
+                  <select name="department" value={formData.department} onChange={handleChange} className="input-field w-full border-blue-400" required>
+                    <option value="">Select Department...</option>
+                    {DEPARTMENT_OPTIONS.map(dep => (
+                      <option key={dep} value={dep}>{dep}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div>
               <label className="block text-gray-700 font-medium mb-2">Full Name *</label>
               <input type="text" name="name" value={formData.name} onChange={handleChange} className="input-field w-full" required />
@@ -198,7 +228,6 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
               {errorField === 'email' && <p className="text-xs text-red-600 mt-1">This email is already in use.</p>}
             </div>
 
-            {/* 🆕 Phone with +254 prefix */}
             <div>
               <label className="block text-gray-700 font-medium mb-2">Phone Number *</label>
               <div className="flex items-stretch border border-gray-300 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
@@ -239,7 +268,6 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
               )}
             </div>
 
-            {/* Class Assignment Section */}
             <div className="pt-3 border-t border-gray-200">
               <p className="text-xs uppercase tracking-wider font-semibold text-gray-500 mb-3">Class Assignment (Optional)</p>
               <div>
@@ -288,5 +316,30 @@ const AddTeacherModal = ({ isOpen, onClose, onSave }) => {
     </div>
   );
 };
+
+export const TITLE_OPTIONS = [
+  { value: 'mr', label: 'Mr.' },
+  { value: 'mrs', label: 'Mrs.' },
+  { value: 'ms', label: 'Ms.' },
+  { value: 'miss', label: 'Miss' },
+  { value: 'madam', label: 'Madam' },
+  { value: 'mwalimu', label: 'Mwalimu' },
+  { value: 'teacher', label: 'Teacher' },
+  { value: 'head_teacher', label: 'Head Teacher' },
+  { value: 'deputy_head_teacher', label: 'Deputy Head Teacher' },
+  { value: 'principal', label: 'Principal' },
+  { value: 'deputy_principal', label: 'Deputy Principal' },
+  { value: 'hod', label: 'Head of Department (HOD)' },
+  { value: 'senior_teacher', label: 'Senior Teacher' },
+];
+
+export const DEPARTMENT_OPTIONS = [
+  'HOD – STEM', 'HOD – Social Sciences', 'HOD – Languages',
+  'HOD – Arts & Sports Science', 'HOD – Mathematics', 'HOD – Science',
+  'HOD – Humanities', 'HOD – Creative Arts', 'HOD – Technical Subjects',
+  'HOD – Boarding', 'HOD – Co-Curricular Activities', 'HOD – Guidance & Counselling',
+  'HOD – Quality Assurance & Standards', 'HOD – Academics / Curriculum',
+  'HOD – Discipline', 'HOD – ICT & E-Learning', 'HOD – Special Needs Education'
+];
 
 export default AddTeacherModal;

@@ -6,7 +6,7 @@ import {
   FiUsers, FiCalendar, FiAward, FiTrendingUp,
   FiClock, FiAlertCircle, FiRefreshCw, FiAlertTriangle,
   FiPlus, FiLayers, FiExternalLink, FiGlobe,
-  FiMapPin, FiStar, FiMessageSquare, FiUser, FiChevronRight,
+  FiMapPin, FiStar, FiUser,
   FiBarChart2
 } from 'react-icons/fi';
 import { useAuth } from '../../context/AuthContext';
@@ -388,21 +388,6 @@ const TeacherDashboard = () => {
     queryFn: () => fetchTeacherBundle(user, teacherId, teacherName),
     staleTime: 60_000,
     enabled: !slowNet && !!user,
-    placeholderData: (prev) => prev,   // <-- keeps last-good data visible on refetch failure
-  });
-
-  const { data: unreadMessageCount = 0 } = useQuery({
-    queryKey: ['teacher', 'unread-messages'],
-    queryFn: async () => {
-      try {
-        const res = await api.get('/teacher-hub/messages/unread-count');
-        return res.data?.count || 0;
-      } catch {
-        return 0;
-      }
-    },
-    refetchInterval: 30_000,
-    enabled: !!user,
     placeholderData: (prev) => prev,
   });
 
@@ -539,8 +524,6 @@ const TeacherDashboard = () => {
     );
   }
 
-  // Only show error screen when there is genuinely nothing cached to render.
-  // If `bundle` has last-good data, we fall through and render it.
   if (isError && !bundle) {
     return (
       <Layout title="Dashboard" subtitle="CBE - Competency Based Education">
@@ -556,13 +539,6 @@ const TeacherDashboard = () => {
     );
   }
 
-  /* ---------- Greeting ---------- */
-  const currentHour = new Date().getHours();
-  let greeting = 'Teacher';
-  if (currentHour < 12) greeting = 'Good Morning';
-  else if (currentHour < 17) greeting = 'Good Afternoon';
-  else greeting = 'Good Evening';
-
   const hasTeacherResults = subjectPerformance.length > 0;
   const showData = displayExam && (displayExamStatus === 'active' || displayExamStatus === 'completed');
 
@@ -575,15 +551,8 @@ const TeacherDashboard = () => {
     untilNextExamDisplay = getTimeRemainingDisplay(nextExam.startDateTime);
   }
 
-  const classDisplay = teacherProfile?.classAssigned
-    ? ` · ${teacherProfile.classAssigned}${teacherProfile.streamAssigned ? ` (${teacherProfile.streamAssigned})` : ''}`
-    : '';
-
   return (
-    <Layout
-      title={`${greeting}, ${user?.name || 'Teacher'}${classDisplay}`}
-      subtitle={`Teacher Portal · Teacher Portal`}
-    >
+    <Layout>
       <div className={responsive.textDensity}>
         {/* Status Banner */}
         {displayExam ? (
@@ -628,7 +597,7 @@ const TeacherDashboard = () => {
             </div>
           </div>
         ) : (
-          <div className="bg-gradient-to-r from-gray-600 to-gray-700 rounded-lg p-3 mb-3 text-white">
+          <div className="bg-gradient-to-r from-gray-600 to-gray-700 rounded-lg p-3 mb-3 text-white flex items-center gap-2">
             <span className="font-medium text-sm">📅 No exams available</span>
           </div>
         )}
@@ -640,40 +609,6 @@ const TeacherDashboard = () => {
             <FiRefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
             {isFetching ? '...' : 'Refresh'}
           </button>
-        </div>
-
-        {/* Parent Messages */}
-        <div className={`rounded-lg p-4 mb-4 border-l-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
-          unreadMessageCount > 0 ? 'bg-gradient-to-r from-pink-50 to-rose-50 border-pink-500 shadow-sm' : 'bg-white border-gray-200'
-        }`}>
-          <div className="flex items-center gap-3">
-            <div className={`rounded-full p-2.5 flex-shrink-0 ${unreadMessageCount > 0 ? 'bg-pink-100 text-pink-600' : 'bg-gray-100 text-gray-400'}`}>
-              <FiMessageSquare className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                Parent Messages
-                {unreadMessageCount > 0 && (
-                  <span className="bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full animate-pulse">
-                    {unreadMessageCount} new
-                  </span>
-                )}
-              </h3>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {unreadMessageCount > 0
-                  ? `You have ${unreadMessageCount} unread message${unreadMessageCount > 1 ? 's' : ''} from parents.`
-                  : 'No unread messages.'}
-              </p>
-            </div>
-          </div>
-          <Link to="/teacher/parent-hub"
-            className={`flex-shrink-0 px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all w-full sm:w-auto justify-center ${
-              unreadMessageCount > 0 ? 'bg-pink-600 hover:bg-pink-700 text-white shadow-md' : 'bg-gray-100 hover:bg-gray-200 text-gray-600'
-            }`}>
-            <FiMessageSquare className="w-3.5 h-3.5" />
-            {unreadMessageCount > 0 ? 'View Messages' : 'View All Messages'}
-            <FiChevronRight className="w-3.5 h-3.5" />
-          </Link>
         </div>
 
         {/* Status banners (unchanged) */}

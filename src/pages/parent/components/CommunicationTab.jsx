@@ -5,8 +5,8 @@ import toast from 'react-hot-toast';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   FiMessageSquare, FiBell, FiSend, FiCalendar, FiBookOpen,
-  FiAward, FiExternalLink, FiGlobe, FiMapPin, FiClock, FiStar,
-  FiInbox, FiUsers
+  FiAward, FiExternalLink, FiStar,
+  FiInbox, FiUsers, FiEdit2, FiTrash2, FiX, FiCheck
 } from 'react-icons/fi';
 
 const formatDate = (d) => {
@@ -31,6 +31,12 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
   const lastSeenCountRef = useRef(0);
   const queryClient = useQueryClient();
 
+  // Inline edit + context menu
+  const [editingId, setEditingId] = useState(null);
+  const [editText, setEditText] = useState('');
+  const [menuFor, setMenuFor] = useState(null);
+  const longPressTimerRef = useRef(null);
+
   // -------- Content query --------
   const { data: content, isLoading } = useQuery({
     queryKey: ['parent', 'communication', pupil._id],
@@ -51,10 +57,10 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
     staleTime: 2 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
     enabled: !!pupil._id,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
-  // -------- Messages query (poll 5s) --------
+  // -------- Messages query --------
   const { data: messages = [] } = useQuery({
     queryKey: ['parent', 'messages', pupil._id],
     queryFn: async () => {
@@ -64,10 +70,10 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
     refetchInterval: 5000,
     staleTime: 0,
     enabled: !!pupil._id,
-    placeholderData: (prev) => prev, 
+    placeholderData: (prev) => prev,
   });
 
-  // -------- Send message mutation --------
+  // -------- Send --------
   const sendMutation = useMutation({
     mutationFn: async (body) => {
       await api.post(`/parent/messages/${pupil._id}`, { body });
@@ -78,9 +84,35 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
       queryClient.invalidateQueries({ queryKey: ['parent', 'messages', pupil._id] });
       queryClient.invalidateQueries({ queryKey: ['parent', 'unreadMessages', pupil._id] });
     },
-    onError: (err) => {
-      toast.error(err.response?.data?.message || 'Failed to send message');
+    onError: (err) => toast.error(err.response?.data?.message || 'Failed to send message'),
+  });
+
+  // -------- Edit --------
+  const editMutation = useMutation({
+    mutationFn: async ({ id, body }) => {
+      const res = await api.patch(`/parent/messages/${id}`, { body });
+      return res.data?.data;
     },
+    onSuccess: () => {
+      setEditingId(null);
+      setEditText('');
+      queryClient.invalidateQueries({ queryKey: ['parent', 'messages', pupil._id] });
+      toast.success('Message edited');
+    },
+    onError: (err) => toast.error(err.response?.data?.message || 'Failed to edit message'),
+  });
+
+  // -------- Delete --------
+  const deleteMutation = useMutation({
+    mutationFn: async (id) => {
+      await api.delete(`/parent/messages/${id}`);
+    },
+    onSuccess: () => {
+      setMenuFor(null);
+      queryClient.invalidateQueries({ queryKey: ['parent', 'messages', pupil._id] });
+      toast.success('Message deleted');
+    },
+    onError: (err) => toast.error(err.response?.data?.message || 'Failed to delete message'),
   });
 
   const handleSendMessage = (e) => {
@@ -89,14 +121,10 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
     sendMutation.mutate(newMessage);
   };
 
-  // Auto-scroll
   useEffect(() => {
-    if (subTab === 'messages') {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
+    if (subTab === 'messages') messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, subTab]);
 
-  // Mark read + sync badge
   useEffect(() => {
     if (subTab !== 'messages' || messages.length === 0) return;
     const teacherMsgs = messages.filter((m) => m.senderRole !== 'parent');
@@ -117,7 +145,29 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
     }
   }, [messages, subTab, onReadMessages, pupil._id, queryClient]);
 
-  // -------- Derived lists --------
+  /* ============================================================
+     EDIT / DELETE UX
+     ============================================================ */
+  const startLongPress = (id) => {
+    clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => setMenuFor(id), 450);
+  };
+  const cancelLongPress = () => clearTimeout(longPressTimerRef.current);
+
+  const beginEdit = (msg) => {
+    setMenuFor(null);
+    setEditingId(msg._id);
+    setEditText(msg.body);
+  };
+  const saveEdit = () => {
+    if (!editText.trim()) return toast.error('Message cannot be empty');
+    editMutation.mutate({ id: editingId, body: editText.trim() });
+  };
+  const confirmDelete = (id) => {
+    if (!window.confirm('Delete this message?')) return;
+    deleteMutation.mutate(id);
+  };
+
   const notices = content?.notices || [];
   const exams = content?.exams || [];
   const schoolEvents = content?.schoolEvents || [];
@@ -145,7 +195,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
         <button
           onClick={() => setSubTab('announcements')}
           className={`flex-1 flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-all touch-manipulation min-h-[44px] ${
-            subTab === 'announcements' ? 'bg-purple-600 text-white shadow-md' : 'text-gray-600 hover:bg-gray-50 active:bg-gray-100'
+            subTab === 'announcements' ? 'bg-purple-600 text-white shadow-md' : 'text-gray-600 hover:bg-gray-50'
           }`}
         >
           <FiBell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -161,7 +211,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
         <button
           onClick={() => setSubTab('messages')}
           className={`flex-1 flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-all touch-manipulation min-h-[44px] ${
-            subTab === 'messages' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-600 hover:bg-gray-50 active:bg-gray-100'
+            subTab === 'messages' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-600 hover:bg-gray-50'
           }`}
         >
           <FiMessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -176,7 +226,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
         </button>
       </div>
 
-      {/* Announcements */}
+      {/* Announcements — unchanged from your file */}
       {subTab === 'announcements' && (
         <div className="space-y-3 sm:space-y-4">
           {noticeCount > 0 && (
@@ -195,7 +245,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
                     <p className="font-semibold text-xs sm:text-sm text-gray-800">{n.title}</p>
                     <p className="text-[10px] sm:text-xs text-gray-500 flex items-center gap-1 flex-wrap mt-0.5">
                       <FiCalendar className="w-3 h-3" /> {formatDate(n.date)}
-                      {n.venue && <><FiMapPin className="w-3 h-3 ml-2" /> {n.venue}</>}
+                      {n.venue && <><FiCalendar className="w-3 h-3 ml-2" /> {n.venue}</>}
                     </p>
                     {n.description && <p className="text-[10px] sm:text-xs text-gray-600 mt-1 line-clamp-2">{n.description}</p>}
                   </li>
@@ -216,7 +266,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
                   <li key={ex._id} className="border-l-4 border-blue-400 pl-2 sm:pl-3 py-1">
                     <p className="text-xs sm:text-sm font-semibold text-gray-800">{ex.title}</p>
                     <p className="text-[10px] sm:text-xs text-gray-500 flex items-center gap-1 flex-wrap">
-                      <FiClock className="w-3 h-3" /> {formatDate(ex.startDateTime)}
+                      <FiCalendar className="w-3 h-3" /> {formatDate(ex.startDateTime)}
                     </p>
                   </li>
                 ))}
@@ -276,9 +326,12 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
         </div>
       )}
 
-      {/* Messages */}
+      {/* Messages — with edit/delete */}
       {subTab === 'messages' && (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-3 sm:p-4 flex flex-col" style={{ height: 'calc(100dvh - 320px)', minHeight: '400px' }}>
+        <div
+          className="bg-white rounded-xl shadow-sm border border-gray-200 p-3 sm:p-4 flex flex-col"
+          style={{ height: 'calc(100dvh - 320px)', minHeight: '400px' }}
+        >
           <h3 className="text-xs sm:text-sm font-bold text-gray-800 mb-2 sm:mb-3 flex items-center gap-2 shrink-0">
             <FiMessageSquare className="text-blue-600" /> Direct Message to Class Teacher
           </h3>
@@ -290,17 +343,78 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
               </div>
             ) : (
               messages.map((m) => {
-                const isParentMessage = m.senderRole === 'parent';
+                const isMine = m.senderRole === 'parent';
+                const isEditing = editingId === m._id;
+                const menuOpen = menuFor === m._id;
+
                 return (
-                  <div key={m._id} className={`flex ${isParentMessage ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`p-2.5 sm:p-3 rounded-lg max-w-[85%] sm:max-w-[80%] ${
-                      isParentMessage ? 'bg-blue-600 text-white rounded-tr-none' : 'bg-gray-100 text-gray-800 rounded-tl-none'
-                    }`}>
-                      <div className={`flex justify-between text-[9px] sm:text-[10px] mb-1 gap-3 ${isParentMessage ? 'text-blue-100' : 'text-gray-500'}`}>
-                        <span className="font-bold">{isParentMessage ? 'You' : m.senderName}</span>
+                  <div key={m._id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+                    <div
+                      className={`relative p-2.5 sm:p-3 rounded-lg max-w-[85%] sm:max-w-[80%] ${
+                        isMine ? 'bg-blue-600 text-white rounded-tr-none' : 'bg-gray-100 text-gray-800 rounded-tl-none'
+                      }`}
+                      onContextMenu={(e) => {
+                        if (!isMine) return;
+                        e.preventDefault();
+                        setMenuFor(menuOpen ? null : m._id);
+                      }}
+                      onTouchStart={() => isMine && startLongPress(m._id)}
+                      onTouchEnd={cancelLongPress}
+                      onTouchCancel={cancelLongPress}
+                      onMouseDown={() => isMine && startLongPress(m._id)}
+                      onMouseUp={cancelLongPress}
+                      onMouseLeave={cancelLongPress}
+                    >
+                      <div className={`flex justify-between text-[9px] sm:text-[10px] mb-1 gap-3 ${isMine ? 'text-blue-100' : 'text-gray-500'}`}>
+                        <span className="font-bold">{isMine ? 'You' : m.senderName}</span>
                         <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                       </div>
-                      <p className="text-xs sm:text-sm break-words">{m.body}</p>
+
+                      {isEditing ? (
+                        <div className="flex items-start gap-2">
+                          <textarea
+                            value={editText}
+                            onChange={(e) => setEditText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(); }
+                              if (e.key === 'Escape') { setEditingId(null); setEditText(''); }
+                            }}
+                            autoFocus
+                            rows={2}
+                            className="flex-1 bg-white/90 text-gray-900 rounded-md px-2 py-1 text-sm outline-none"
+                          />
+                          <button onClick={saveEdit} className="text-green-300 hover:text-green-100 p-1" title="Save">
+                            <FiCheck />
+                          </button>
+                          <button onClick={() => { setEditingId(null); setEditText(''); }} className="text-red-300 hover:text-red-100 p-1" title="Cancel">
+                            <FiX />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="text-xs sm:text-sm break-words whitespace-pre-wrap">{m.body}</p>
+                          {m.editedAt && (
+                            <p className={`text-[9px] mt-0.5 ${isMine ? 'text-blue-200' : 'text-gray-400'} italic`}>edited</p>
+                          )}
+                        </>
+                      )}
+
+                      {isMine && menuOpen && (
+                        <div className="absolute z-20 right-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg py-1 w-32">
+                          <button
+                            onClick={() => beginEdit(m)}
+                            className="w-full text-left px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-100 flex items-center gap-2"
+                          >
+                            <FiEdit2 className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            onClick={() => confirmDelete(m._id)}
+                            className="w-full text-left px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 flex items-center gap-2"
+                          >
+                            <FiTrash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -319,7 +433,7 @@ const CommunicationTab = ({ pupil, initialSubTab = 'announcements', onReadMessag
             <button
               type="submit"
               disabled={sendMutation.isPending}
-              className="bg-blue-600 text-white px-3 sm:px-4 py-2 rounded-lg hover:bg-blue-700 active:bg-blue-800 disabled:opacity-50 flex items-center gap-1.5 text-xs sm:text-sm font-bold touch-manipulation min-w-[44px] min-h-[44px] justify-center"
+              className="bg-blue-600 text-white px-3 sm:px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 text-xs sm:text-sm font-bold touch-manipulation min-w-[44px] min-h-[44px] justify-center"
             >
               <FiSend className="w-4 h-4" /> <span className="hidden sm:inline">Send</span>
             </button>

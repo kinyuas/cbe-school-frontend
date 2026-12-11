@@ -1,11 +1,11 @@
 // src/components/admin/Reports.jsx
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Layout from '../common/Layout';
 import {
   FiDownload, FiBarChart2, FiUsers, FiBookOpen, FiFilter,
   FiFileText, FiAward, FiTrendingUp, FiPrinter, FiPercent,
   FiCheck, FiX, FiRefreshCw, FiMonitor, FiSmartphone, FiTablet,
-  FiTarget, FiStar
+  FiTarget, FiStar, FiWifiOff, FiAlertCircle
 } from 'react-icons/fi';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import toast from 'react-hot-toast';
@@ -18,6 +18,11 @@ import {
   ImageRun, VerticalAlign,
 } from 'docx';
 import { saveAs } from 'file-saver';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../context/AuthContext';
+// Shared hook: only its network info (slow 2G check) is used here; the
+// local useDeviceDetection below still drives the layout.
+import { useDeviceDetection as useNetworkInfo } from '../../hooks/useDeviceDetection';
 
 /* ============================================================
    AI DEVICE DETECTION
@@ -327,6 +332,221 @@ const buildWordLogoParagraph = (schoolInfo = {}, opts = {}) => {
 };
 
 /* ============================================================
+   Cache settings (same React Query approach as the other pages)
+   ============================================================ */
+const STALE_TIME = 60_000;               // data counts as fresh for 1 minute
+const CACHE_TIME = 24 * 60 * 60 * 1000;  // keep the last good copy in memory for 24 hours
+const EMPTY_LIST = [];
+const EMPTY_MAP = {};
+const DEFAULT_GRADING = { isCustom: false, rules: [] };
+const DEFAULT_REPORT_CARD_CONFIG = {
+  showFeesOnReportCard: false,
+  showFeesOnClassReport: false,
+  showFeesOnStreamReport: false,
+  showFeesOnCombinedReport: false,
+  whoCanEnableFees: 'admin'
+};
+
+// Admin cache entries are keyed by the signed-in user. 'school-settings',
+// 'pupils', 'results' and 'exams' are shared with the Students, Modify Results,
+// Events & Exams and Teachers pages, so whichever page opens first fills them.
+const adminKey = (scope, ...parts) => ['admin', scope, ...parts];
+const useCacheScope = () => {
+  const { user } = useAuth();
+  return String(user?._id || user?.id || user?.email || 'guest');
+};
+
+// On very slow (2G) connections: load once, then refetch only on Refresh
+// or after a change, instead of on every visit / window focus.
+const cacheOptions = (slowNet) => ({
+  staleTime: slowNet ? Infinity : STALE_TIME,
+  gcTime: CACHE_TIME,
+  refetchOnWindowFocus: !slowNet,
+});
+
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const isTransient = (e) => !e?.response || e.response.status >= 500;
+
+const fmtSavedAt = (ts) =>
+  ts ? new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+const oldest = (...stamps) => {
+  const s = stamps.filter(Boolean);
+  return s.length ? Math.min(...s) : 0;
+};
+
+// Printed on a class results file built from saved (not live) records
+const savedDataNote = (savedAt) => `Prepared offline from records saved ${fmtSavedAt(savedAt)}`;
+
+// Class names in school order (as loadAllData sorted them)
+const classOrderIndex = (name) => (CLASS_ORDER.indexOf(name) === -1 ? 999 : CLASS_ORDER.indexOf(name));
+const sortByClassOrder = (arr) => [...arr].sort((a, b) => classOrderIndex(a) - classOrderIndex(b));
+
+// Which term comes next, worked out from today's date (same rule as before)
+const getNextTermMeta = (now = new Date()) => {
+  const cm = now.getMonth() + 1;
+  const cy = now.getFullYear();
+
+  let currentTerm = 'Term 1';
+  if (cm >= 5 && cm <= 8) currentTerm = 'Term 2';
+  else if (cm >= 9 && cm <= 12) currentTerm = 'Term 3';
+
+  let nextTerm = 'Term 2';
+  let nextYear = cy;
+  if (currentTerm === 'Term 1') { nextTerm = 'Term 2'; nextYear = cy; }
+  else if (currentTerm === 'Term 2') { nextTerm = 'Term 3'; nextYear = cy; }
+  else { nextTerm = 'Term 1'; nextYear = cy + 1; }
+
+  const termProp = nextTerm === 'Term 1' ? 'term1'
+                 : nextTerm === 'Term 2' ? 'term2'
+                 : 'term3';
+
+  return { currentTerm, nextTerm, nextYear, cy, termProp };
+};
+
+/* ============================================================
+   Fetchers — same requests as before. They throw on a lost
+   connection, so React Query keeps the last good copy.
+   ============================================================ */
+const fetchSchoolSettings = async () => {
+  const res = await api.get('/school/settings');
+  if (!(res.data?.success && res.data?.data)) throw new Error(res.data?.message || 'Failed to load school settings');
+  return res.data.data;
+};
+
+const fetchPupils = async () => {
+  const res = await api.get('/pupils');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load students');
+  return res.data.data || [];
+};
+
+const fetchResults = async () => {
+  const res = await api.get('/results');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load results');
+  return res.data.data || [];
+};
+
+const fetchExams = async () => {
+  const res = await api.get('/exams');
+  if (!res.data?.success) throw new Error(res.data?.message || 'Failed to load exams');
+  return res.data.data || [];
+};
+
+// Fee records for five years around the chosen year, grouped by student (as loadFeeData did)
+const fetchReportFees = async (year) => {
+  try {
+    const yearsToFetch = [year - 2, year - 1, year, year + 1, year + 2];
+    const responses = await Promise.all(yearsToFetch.map((y) => api.get('/fees', { params: { year: y } })));
+    const map = {};
+    responses.forEach((res) => {
+      if (!res.data?.success) return;
+      (res.data.data || []).forEach((fee) => {
+        const sid = fee.studentId?._id || fee.studentId;
+        if (!sid) return;
+        if (!map[sid]) map[sid] = [];
+        map[sid].push(fee);
+      });
+    });
+    return map;
+  } catch (err) {
+    console.error('Fee load error:', err);
+    if (isTransient(err)) throw err; // keep the saved copy
+    return {};                       // e.g. no access to fees: none shown (as before)
+  }
+};
+
+// Class fee structures for next term's year and this year (as loadNextTermFeesForAll fetched them)
+const fetchClassFeesByYear = async (years) => {
+  const feeByYear = {};
+  await Promise.all(years.map(async (y) => {
+    try {
+      const res = await api.get(`/fees/class-fee?year=${y}`);
+      const rows = res.data?.data || [];
+      const map = {};
+      rows.forEach(row => {
+        if (!row?.class) return;
+        map[row.class] = {
+          term1: Number(row.term1) || 0,
+          term2: Number(row.term2) || 0,
+          term3: Number(row.term3) || 0,
+        };
+      });
+      feeByYear[y] = map;
+    } catch (err) {
+      if (isTransient(err)) throw err;
+      feeByYear[y] = {};
+    }
+  }));
+  return feeByYear;
+};
+
+// Skills per student for the class (as loadSkillsData did, with the same no-term fallback)
+const fetchSkillsSummary = async ({ cls, stream, year, term }) => {
+  const baseParams = { class: cls, stream, year };
+  const res = await api.get('/reports/skills-summary', { params: { ...baseParams, term } });
+  let rows = res.data?.data || [];
+  const totalSkills = rows.reduce((sum, r) => sum + (r.skills?.length || 0), 0);
+
+  if (totalSkills === 0) {
+    const fbRes = await api.get('/reports/skills-summary', { params: baseParams });
+    const fbRows = fbRes.data?.data || [];
+    const fbTotal = fbRows.reduce((sum, r) => sum + (r.skills?.length || 0), 0);
+    if (fbTotal > 0) rows = fbRows;
+  }
+
+  const map = {};
+  rows.forEach(row => {
+    const key = String(row.pupilId);
+    map[key] = Array.isArray(row.skills) ? row.skills.map(normalizeSkill) : [];
+  });
+  return map;
+};
+
+// Flat skills report rows (as loadSkillsReport did, with the same no-term fallback)
+const fetchSkillsReport = async ({ cls, stream, year, term }) => {
+  const baseParams = { class: cls, stream, year };
+  const res = await api.get('/reports/skills', { params: { ...baseParams, term } });
+  let rows = res.data?.data || [];
+  if (rows.length === 0) {
+    const fb = await api.get('/reports/skills', { params: baseParams });
+    rows = fb.data?.data || [];
+  }
+  return rows.map(r => ({
+    student: r.student, admNo: r.admNo, class: r.class, stream: r.stream,
+    category: r.category || '', skill: r.skill || r.skillName || '', proficiency: r.proficiency || '',
+    evidence: r.evidence || r.notes || '', recordedBy: r.recordedBy || r.recordedByName || 'Teacher',
+    date: r.date || r.recordedAt || r.createdAt || null,
+  }));
+};
+
+/* ---------- Small status UI ---------- */
+const SavedDataNotice = ({ offline, savedAt }) => (
+  <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-2 text-sm flex items-center gap-2 mb-4">
+    <FiWifiOff className="w-4 h-4 flex-shrink-0" />
+    <span>
+      {`${offline ? "You're offline." : "Couldn't reach the server."} Showing saved data${savedAt ? ` from ${fmtSavedAt(savedAt)}` : ''}. Reports use this saved copy; the latest changes may not be included.`}
+    </span>
+  </div>
+);
+
+const LoadProblem = ({ offline, onRetry }) => (
+  <div className="bg-white rounded-xl shadow-md p-8 mb-4 text-center">
+    {offline
+      ? <FiWifiOff className="w-12 h-12 mx-auto text-amber-500 mb-3" />
+      : <FiAlertCircle className="w-12 h-12 mx-auto text-red-500 mb-3" />}
+    <h3 className="font-bold text-gray-800 mb-1">{offline ? "You're offline" : 'Could not load report data'}</h3>
+    <p className="text-sm text-gray-500 mb-4">
+      {offline
+        ? 'There is no saved copy of the classes, students and results yet. Connect to the internet, then try again.'
+        : 'Check your internet connection, then try again.'}
+    </p>
+    <button onClick={onRetry} className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+      Try again
+    </button>
+  </div>
+);
+
+/* ============================================================
    MAIN COMPONENT
    ============================================================ */
 const Reports = () => {
@@ -334,26 +554,107 @@ const Reports = () => {
   const responsive = useResponsiveClasses(deviceInfo);
 
   /* ---------- State ---------- */
-  const [pupils, setPupils] = useState([]);
-  const [results, setResults] = useState([]);
-  const [exams, setExams] = useState([]);
-  const [schoolInfo, setSchoolInfo] = useState({});
-  const [schoolClasses, setSchoolClasses] = useState([]);
-  const [feesData, setFeesData] = useState({});
-  
-  // 🆕 Custom Grading State
-  const [customGrading, setCustomGrading] = useState({ isCustom: false, rules: [] });
+  // Pupils, results, exams and school settings (cached — replaces loadAllData)
+  const queryClient = useQueryClient();
+  const scope = useCacheScope();
 
-  const [reportCardConfig, setReportCardConfig] = useState({
-    showFeesOnReportCard: false,
-    showFeesOnClassReport: false,
-    showFeesOnStreamReport: false,
-    showFeesOnCombinedReport: false,
-    whoCanEnableFees: 'admin'
+  /* ---------- Slow-network gate ---------- */
+  const { isLowEnd, networkType } = useNetworkInfo();
+  const slowNet = isLowEnd && ['slow-2g', '2g'].includes(networkType);
+
+  const settingsQuery = useQuery({
+    queryKey: adminKey(scope, 'school-settings'),
+    queryFn: fetchSchoolSettings,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const pupilsQuery = useQuery({
+    queryKey: adminKey(scope, 'pupils'),
+    queryFn: fetchPupils,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const resultsQuery = useQuery({
+    queryKey: adminKey(scope, 'results'),
+    queryFn: fetchResults,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const examsQuery = useQuery({
+    queryKey: adminKey(scope, 'exams'),
+    queryFn: fetchExams,
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
   });
 
+  const settings = settingsQuery.data;
+  const pupils = pupilsQuery.data ?? EMPTY_LIST;
+  const results = resultsQuery.data ?? EMPTY_LIST;
+  const exams = examsQuery.data ?? EMPTY_LIST;
+  const schoolInfo = useMemo(() => (settings ? {
+    name: settings.schoolName || settings.name || '',
+    email: settings.schoolEmail || settings.email || '',
+    phone: settings.phoneNumber || settings.phone || '',
+    address: settings.address || '',
+    motto: settings.motto || '',
+    website: settings.website || '',
+    schoolLogo: settings.schoolLogo || settings.logo || '',
+  } : EMPTY_MAP), [settings]);
+  const schoolClasses = settings?.classes || EMPTY_LIST;
+
+  // 🆕 Custom Grading (from school settings)
+  const customGrading = settings?.gradingSystem || DEFAULT_GRADING;
+
+  const coreQueries = [settingsQuery, pupilsQuery, resultsQuery, examsQuery];
+  const coreLoading = coreQueries.some((q) => q.isLoading);
+
+  const reportCardConfig = useMemo(
+    () => ({ ...DEFAULT_REPORT_CARD_CONFIG, ...(settings?.reportCardConfig || {}) }),
+    [settings]
+  );
+
   // 🆕 Next-term fees per pupil: { [pupilId]: { nextTerm, nextYear, nextTermFee, ... } }
-  const [nextTermFees, setNextTermFees] = useState({});
+  // (cached class fee structures — replaces loadNextTermFeesForAll)
+  const nextTermMeta = useMemo(() => getNextTermMeta(), []);
+  const nextTermFeesQuery = useQuery({
+    queryKey: adminKey(scope, 'next-term-class-fees', nextTermMeta.nextYear, nextTermMeta.cy),
+    queryFn: () => fetchClassFeesByYear([nextTermMeta.nextYear, nextTermMeta.cy]),
+    ...cacheOptions(slowNet),
+    placeholderData: (prev) => prev,
+  });
+  const nextTermFees = useMemo(() => {
+    const feeByYear = nextTermFeesQuery.data;
+    if (!feeByYear) return EMPTY_MAP;
+    const { currentTerm, nextTerm, nextYear, cy, termProp } = nextTermMeta;
+
+    const map = {};
+    pupils.forEach(p => {
+      const nextDoc = feeByYear[nextYear]?.[p.class];
+      const curDoc = feeByYear[cy]?.[p.class];
+
+      let amount = 0;
+      let source = 'unset';
+
+      if (nextDoc && nextDoc[termProp] > 0) {
+        amount = nextDoc[termProp];
+        source = `class-fee ${nextYear}`;
+      } else if (curDoc && curDoc[termProp] > 0) {
+        amount = curDoc[termProp];
+        source = `class-fee ${cy} (fallback)`;
+      }
+
+      map[p._id] = {
+        nextTerm,
+        nextYear,
+        nextTermFee: amount,
+        currentTerm,
+        currentYear: cy,
+        pupilClass: p.class,
+        source,
+      };
+    });
+    return map;
+  }, [pupils, nextTermFeesQuery.data, nextTermMeta]);
 
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedClass, setSelectedClass] = useState('');
@@ -362,18 +663,34 @@ const Reports = () => {
   const [selectedExamType, setSelectedExamType] = useState('');
   const [selectedExamName, setSelectedExamName] = useState('');
 
+  // Fee records around the selected year (cached per year — replaces loadFeeData).
+  // No placeholderData: another year's fees must never show under this year.
+  const feesQuery = useQuery({
+    queryKey: adminKey(scope, 'report-fees', selectedYear),
+    queryFn: () => fetchReportFees(selectedYear),
+    ...cacheOptions(slowNet),
+  });
+  const feesData = feesQuery.data ?? EMPTY_MAP;
+
   const [reportType, setReportType] = useState('single');
   const [isCombinedReport, setIsCombinedReport] = useState(false);
   const [selectedCombinedExams, setSelectedCombinedExams] = useState([]);
   const [examWeights, setExamWeights] = useState({});
 
-  const [availableClasses, setAvailableClasses] = useState([]);
+  const availableClasses = useMemo(
+    () => sortByClassOrder(schoolClasses.filter(c => c.isActive !== false).map(c => c.name)),
+    [schoolClasses]
+  );
   const [availableStreams, setAvailableStreams] = useState([]);
   const [availableExamNames, setAvailableExamNames] = useState([]);
   const [availableCombinedExams, setAvailableCombinedExams] = useState([]);
-  const [availableExamTypes, setAvailableExamTypes] = useState([]);
+  const availableExamTypes = useMemo(
+    () => [...new Set(exams.map(e => e.type).filter(Boolean))],
+    [exams]
+  );
 
-  const [loading, setLoading] = useState(false);
+  const [skillsReportLoading, setSkillsReportLoading] = useState(false);
+  const loading = skillsReportLoading || coreLoading;
   const [printingAll, setPrintingAll] = useState(false);
   
   // Computed Data
@@ -386,7 +703,7 @@ const Reports = () => {
   const [examNamesList, setExamNamesList] = useState([]);
 
   // Skills & talents
-  const [skillsSummary, setSkillsSummary] = useState({});
+  // Skills summary per student: see skillsSummaryQuery (after filteredData below)
   const [skillsReportRows, setSkillsReportRows] = useState([]);
   const [careerInsights, setCareerInsights] = useState({});
   const [showSkillsOnReport, setShowSkillsOnReport] = useState(true);
@@ -442,8 +759,6 @@ const Reports = () => {
     return 'Well below expectation. Immediate intensive intervention needed.';
   };
 
-  const getClassOrder = (name) => CLASS_ORDER.indexOf(name) === -1 ? 999 : CLASS_ORDER.indexOf(name);
-  const sortClassesByOrder = (arr) => [...arr].sort((a, b) => getClassOrder(a) - getClassOrder(b));
   const classHasStreams = (name) => {
     if (!name) return false;
     const c = schoolClasses.find(x => x.name === name);
@@ -496,8 +811,7 @@ const Reports = () => {
   };
 
   /* ---------- Data loading ---------- */
-  useEffect(() => { loadAllData(); }, []); // eslint-disable-line
-  useEffect(() => { if (pupils.length > 0) loadFeeData(selectedYear); }, [selectedYear]); // eslint-disable-line
+  // Handled by the cached queries above (fee records reload when the year changes).
 
   useEffect(() => {
     if (selectedClass) {
@@ -530,143 +844,65 @@ const Reports = () => {
 
   useEffect(() => { setSelectedExamType(''); setSelectedExamName(''); }, [selectedTerm]); // eslint-disable-line
 
-  const loadFeeData = async (year) => {
-    try {
-      const yearsToFetch = [year - 2, year - 1, year, year + 1, year + 2];
-      const allFees = [];
-      for (const y of yearsToFetch) {
-        const res = await api.get('/fees', { params: { year: y } });
-        if (res.data?.success) (res.data.data || []).forEach(f => allFees.push(f));
-      }
-      const map = {};
-      allFees.forEach(fee => {
-        const sid = fee.studentId?._id || fee.studentId;
-        if (!sid) return;
-        if (!map[sid]) map[sid] = [];
-        map[sid].push(fee);
-      });
-      setFeesData(map);
-    } catch (err) { console.error('Fee load error:', err); }
+  // Fee records load through feesQuery above.
+
+  // Next-term fees load through nextTermFeesQuery above.
+
+  /* ---------- Load status & refresh (data loads through the cached queries) ---------- */
+  const allQueries = [...coreQueries, feesQuery, nextTermFeesQuery];
+  const refreshing = allQueries.some((q) => q.isFetching);
+  const offline = allQueries.some((q) => q.isPaused) || isOffline();
+  const dataUnavailable = !coreLoading && coreQueries.some((q) => q.data === undefined && (q.isError || q.isPaused));
+  const showSavedNotice = !dataUnavailable && allQueries.some((q) => q.data !== undefined && (q.isError || q.isPaused));
+  const savedAt = oldest(...allQueries.map((q) => q.dataUpdatedAt));
+
+  const handleRefresh = async () => {
+    if (isOffline()) {
+      toast.error("You're offline — showing saved data");
+      return;
+    }
+    const outcomes = await Promise.all(allQueries.map((q) => q.refetch()));
+    if (outcomes.some((r) => r.isError)) toast.error('Could not refresh — showing last saved data');
+    else toast.success('Data loaded');
   };
 
-  const loadNextTermFeesForAll = async (pupilList) => {
-    const now = new Date();
-    const cm = now.getMonth() + 1;
-    const cy = now.getFullYear();
-
-    let currentTerm = 'Term 1';
-    if (cm >= 5 && cm <= 8) currentTerm = 'Term 2';
-    else if (cm >= 9 && cm <= 12) currentTerm = 'Term 3';
-
-    let nextTerm = 'Term 2';
-    let nextYear = cy;
-    if (currentTerm === 'Term 1') { nextTerm = 'Term 2'; nextYear = cy; }
-    else if (currentTerm === 'Term 2') { nextTerm = 'Term 3'; nextYear = cy; }
-    else { nextTerm = 'Term 1'; nextYear = cy + 1; }
-
-    const termProp = nextTerm === 'Term 1' ? 'term1'
-                   : nextTerm === 'Term 2' ? 'term2'
-                   : 'term3';
-
-    const feeByYear = {};
-
-    await Promise.all([nextYear, cy].map(async (y) => {
-      try {
-        const res = await api.get(`/fees/class-fee?year=${y}`);
-        const rows = res.data?.data || [];
-        const map = {};
-        rows.forEach(row => {
-          if (!row?.class) return;
-          map[row.class] = {
-            term1: Number(row.term1) || 0,
-            term2: Number(row.term2) || 0,
-            term3: Number(row.term3) || 0,
-          };
-        });
-        feeByYear[y] = map;
-      } catch (err) {
-        feeByYear[y] = {};
-      }
-    }));
-
-    const map = {};
-    pupilList.forEach(p => {
-      const nextDoc = feeByYear[nextYear]?.[p.class];
-      const curDoc = feeByYear[cy]?.[p.class];
-
-      let amount = 0;
-      let source = 'unset';
-
-      if (nextDoc && nextDoc[termProp] > 0) {
-        amount = nextDoc[termProp];
-        source = `class-fee ${nextYear}`;
-      } else if (curDoc && curDoc[termProp] > 0) {
-        amount = curDoc[termProp];
-        source = `class-fee ${cy} (fallback)`;
-      }
-
-      map[p._id] = {
-        nextTerm,
-        nextYear,
-        nextTermFee: amount,
-        currentTerm,
-        currentYear: cy,
-        pupilClass: p.class,
-        source,
-      };
-    });
-
-    setNextTermFees(map);
+  const handleRetry = () => {
+    coreQueries.forEach((q) => q.refetch());
   };
 
-  const loadAllData = async () => {
-    setLoading(true);
-    try {
-      const schoolRes = await api.get('/school/settings');
-      if (schoolRes.data?.success && schoolRes.data?.data) {
-        const s = schoolRes.data.data;
-        setSchoolInfo({
-          name: s.schoolName || s.name || '',
-          email: s.schoolEmail || s.email || '',
-          phone: s.phoneNumber || s.phone || '',
-          address: s.address || '',
-          motto: s.motto || '',
-          website: s.website || '',
-          schoolLogo: s.schoolLogo || s.logo || '',
-        });
-        // 🆕 Load custom grading rules
-        if (s.gradingSystem) {
-          setCustomGrading(s.gradingSystem);
-        }
-        if (s.reportCardConfig) {
-          setReportCardConfig(prev => ({ ...prev, ...s.reportCardConfig }));
-        }
-        const classes = s.classes || [];
-        setSchoolClasses(classes);
-        setAvailableClasses(sortClassesByOrder(
-          classes.filter(c => c.isActive !== false).map(c => c.name)
-        ));
-      }
-      const pupilsRes = await api.get('/pupils');
-      if (pupilsRes.data?.success) {
-        const list = pupilsRes.data.data || [];
-        setPupils(list);
-        loadNextTermFeesForAll(list);
-      }
-      const resultsRes = await api.get('/results');
-      if (resultsRes.data?.success) setResults(resultsRes.data.data || []);
-      const examsRes = await api.get('/exams');
-      if (examsRes.data?.success) {
-        const d = examsRes.data.data || [];
-        setExams(d);
-        setAvailableExamTypes([...new Set(d.map(e => e.type).filter(Boolean))]);
-      }
-      await loadFeeData(selectedYear);
+  // Same "Data loaded" message as before, once this visit's data is ready
+  const announcedRef = useRef(false);
+  useEffect(() => {
+    if (!announcedRef.current && !coreLoading && !dataUnavailable && pupilsQuery.data !== undefined) {
+      announcedRef.current = true;
       toast.success('Data loaded');
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load data');
-    } finally { setLoading(false); }
+    }
+  }, [coreLoading, dataUnavailable, pupilsQuery.data]);
+
+  // Data for a report on demand: a fresh copy when online (re-used if under a
+  // minute old); offline or server unreachable: the last saved copy, with its time.
+  const loadForReport = async (queryKey, queryFn) => {
+    const savedCopy = () => {
+      const state = queryClient.getQueryState(queryKey);
+      return state?.data !== undefined ? { data: state.data, savedAt: state.dataUpdatedAt } : null;
+    };
+    if (!isOffline()) {
+      try {
+        const data = await queryClient.fetchQuery({
+          queryKey, queryFn, staleTime: STALE_TIME, gcTime: CACHE_TIME, networkMode: 'always',
+        });
+        return { data, savedAt: null };
+      } catch (err) {
+        const saved = savedCopy();
+        if (saved) return saved;
+        throw err;
+      }
+    }
+    const saved = savedCopy();
+    if (saved) return saved;
+    const err = new Error('No saved records on this device');
+    err.code = 'NO_SAVED_DATA';
+    throw err;
   };
 
   /* ============================================================
@@ -867,6 +1103,17 @@ const Reports = () => {
     return performanceData;
   }, [selectedClass, selectedTerm, selectedExamType, selectedExamName, selectedYear, selectedStream, reportType, isCombinedReport, selectedCombinedExams, examWeights, results, feesData, customGrading]);
 
+  /* ---------- Skills summary for the class (cached — replaces loadSkillsData) ---------- */
+  // No placeholderData: another class's skills must never show on these cards.
+  const skillsStream = selectedStream === 'all' ? undefined : selectedStream;
+  const skillsSummaryQuery = useQuery({
+    queryKey: adminKey(scope, 'skills-summary', selectedClass, skillsStream ?? '', selectedYear, selectedTerm),
+    queryFn: () => fetchSkillsSummary({ cls: selectedClass, stream: skillsStream, year: selectedYear, term: selectedTerm }),
+    ...cacheOptions(slowNet),
+    enabled: filteredData.length > 0 && !!selectedClass && !!selectedTerm && reportType !== 'skills',
+  });
+  const skillsSummary = skillsSummaryQuery.data ?? EMPTY_MAP;
+
 
   /* ============================================================
      STREAM-LEVEL ANALYSIS
@@ -994,61 +1241,32 @@ const Reports = () => {
   /* ============================================================
      LOAD SKILLS
      ============================================================ */
-  const loadSkillsData = async () => {
+  const loadSkillsData = () => {
     if (!selectedClass || !selectedTerm) return;
-    try {
-      const baseParams = { class: selectedClass, stream: selectedStream === 'all' ? undefined : selectedStream, year: selectedYear };
-      let res = await api.get('/reports/skills-summary', { params: { ...baseParams, term: selectedTerm } });
-      let rows = res.data?.data || [];
-      let totalSkills = rows.reduce((sum, r) => sum + (r.skills?.length || 0), 0);
-
-      if (totalSkills === 0) {
-        const fbRes = await api.get('/reports/skills-summary', { params: baseParams });
-        const fbRows = fbRes.data?.data || [];
-        const fbTotal = fbRows.reduce((sum, r) => sum + (r.skills?.length || 0), 0);
-        if (fbTotal > 0) { rows = fbRows; totalSkills = fbTotal; }
-      }
-
-      const map = {};
-      rows.forEach(row => {
-        const key = String(row.pupilId);
-        map[key] = Array.isArray(row.skills) ? row.skills.map(normalizeSkill) : [];
-      });
-      setSkillsSummary(map);
-    } catch (err) { console.error('Skills load error:', err); }
+    skillsSummaryQuery.refetch();
   };
 
-  useEffect(() => {
-    if (filteredData.length > 0 && selectedClass && selectedTerm && reportType !== 'skills') {
-      loadSkillsData();
-    }
-  }, [filteredData.length, selectedClass, selectedStream, selectedTerm, selectedYear]); // eslint-disable-line
+  // The skills summary reloads by itself when the class, stream, term or year changes.
 
   /* ============================================================
      SKILLS REPORT (flat)
      ============================================================ */
   const loadSkillsReport = async () => {
     if (!selectedClass || !selectedTerm) return toast.error('Select class and term');
-    setLoading(true);
+    setSkillsReportLoading(true);
     try {
-      const baseParams = { class: selectedClass, stream: selectedStream === 'all' ? undefined : selectedStream, year: selectedYear };
-      let res = await api.get('/reports/skills', { params: { ...baseParams, term: selectedTerm } });
-      let rows = res.data?.data || [];
-      if (rows.length === 0) {
-        const fb = await api.get('/reports/skills', { params: baseParams });
-        rows = fb.data?.data || [];
-      }
-      const normalized = rows.map(r => ({
-        student: r.student, admNo: r.admNo, class: r.class, stream: r.stream,
-        category: r.category || '', skill: r.skill || r.skillName || '', proficiency: r.proficiency || '',
-        evidence: r.evidence || r.notes || '', recordedBy: r.recordedBy || r.recordedByName || 'Teacher',
-        date: r.date || r.recordedAt || r.createdAt || null,
-      }));
+      const stream = selectedStream === 'all' ? undefined : selectedStream;
+      const { data: normalized, savedAt: reportSavedAt } = await loadForReport(
+        adminKey(scope, 'skills-report', selectedClass, stream ?? '', selectedYear, selectedTerm),
+        () => fetchSkillsReport({ cls: selectedClass, stream, year: selectedYear, term: selectedTerm })
+      );
       setSkillsReportRows(normalized);
-      toast.success(`Found ${normalized.length} skill records`);
+      toast.success(`Found ${normalized.length} skill records${reportSavedAt ? ' (from saved data)' : ''}`);
     } catch (err) {
-      toast.error('Failed to load skills report');
-    } finally { setLoading(false); }
+      toast.error(err?.code === 'NO_SAVED_DATA'
+        ? "You're offline and this skills report hasn't been loaded on this device yet."
+        : 'Failed to load skills report');
+    } finally { setSkillsReportLoading(false); }
   };
 
   const downloadSkillsExcel = () => {
@@ -1130,6 +1348,7 @@ const Reports = () => {
      ============================================================ */
   const downloadExcel = () => {
     if (!filteredData.length) return toast.error('No data');
+    const savedNote = showSavedNotice ? savedDataNote(savedAt) : '';
     const reportTitle = isCombinedReport ? `COMBINED — ${selectedCombinedExams.join(' + ')}` : `${selectedExamName || 'EXAM'} RESULTS`;
 
     const headers = [
@@ -1148,7 +1367,7 @@ const Reports = () => {
       [schoolInfo.name || 'School'],
       [`${reportTitle} - ${selectedClass}${showStreamColumns && selectedStream && selectedStream !== 'all' ? ` ${selectedStream}` : ''}`],
       [`Year: ${selectedYear} | Term: ${selectedTerm}`],
-      [], headers, ...rows
+      savedNote ? [savedNote] : [], headers, ...rows
     ];
     const ws = XLSX.utils.aoa_to_sheet(wsData);
     const wb = XLSX.utils.book_new();
@@ -1158,7 +1377,7 @@ const Reports = () => {
       ...allSubjects.map(() => ({ wch: 6 })), { wch: 6 }, { wch: 6 }, { wch: 5 }, { wch: 12 }
     ];
     XLSX.writeFile(wb, `${schoolInfo.name}_${selectedClass}_${selectedYear}_${selectedTerm}.xlsx`);
-    toast.success('Report downloaded');
+    toast.success(`Report downloaded${savedNote ? ' (from saved data)' : ''}`);
   };
 
   /* ============================================================
@@ -1166,6 +1385,7 @@ const Reports = () => {
      ============================================================ */
   const generateWordDocument = async () => {
     if (!filteredData.length) return toast.error('No data');
+    const savedNote = showSavedNotice ? savedDataNote(savedAt) : '';
     try {
       const reportTitle = isCombinedReport ? `COMBINED EXAM RESULTS — ${selectedCombinedExams.join(' + ')}` : `${selectedExamName || 'EXAM'} RESULTS`;
       const thinBorder = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
@@ -1186,6 +1406,13 @@ const Reports = () => {
           children: [new TextRun({ text: `${selectedClass}${showStreamColumns && selectedStream && selectedStream !== 'all' ? ` ${selectedStream}` : ''} | Year: ${selectedYear} | Term: ${selectedTerm}`, size: 20 })],
         }),
       );
+      if (savedNote) {
+        children.push(new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 200 },
+          children: [new TextRun({ text: savedNote, italics: true, size: 16, color: 'B45309' })],
+        }));
+      }
 
       const baseHeaders = [
         new TableCell({ borders: cellBorders, shading: { fill: 'F0F0F0' }, children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: '#', bold: true, size: 18 })] })] }),
@@ -1274,7 +1501,7 @@ const Reports = () => {
       const blob = await Packer.toBlob(doc);
       const safeName = (schoolInfo.name || 'School').replace(/[^a-z0-9]/gi, '_');
       saveAs(blob, `${safeName}_${selectedClass}_${selectedYear}_${selectedTerm}.docx`);
-      toast.success('Word document downloaded');
+      toast.success(`Word document downloaded${savedNote ? ' (from saved data)' : ''}`);
     } catch (err) {
       console.error(err);
       toast.error('Failed to generate Word document: ' + err.message);
@@ -1502,7 +1729,7 @@ const Reports = () => {
     setReportType('single');
     setIsCombinedReport(false);
     setSelectedCombinedExams([]); setExamWeights({});
-    setSkillsReportRows([]); setSkillsSummary({});
+    setSkillsReportRows([]);
     toast.success('Filters reset');
   };
 
@@ -1551,6 +1778,9 @@ const Reports = () => {
           </div>
         </div>
       </div>
+
+      {dataUnavailable && <LoadProblem offline={offline} onRetry={handleRetry} />}
+      {showSavedNotice && <SavedDataNotice offline={offline} savedAt={savedAt} />}
 
       {/* FILTERS */}
       <div className={`bg-white rounded-xl shadow-md ${deviceInfo.isMobile ? 'p-3' : 'p-4'} mb-4`}>
@@ -1682,8 +1912,8 @@ const Reports = () => {
             </button>
           )}
           <button onClick={resetFilters} className="bg-gray-500 hover:bg-gray-600 text-white rounded-lg text-sm py-1.5 px-3">Reset</button>
-          <button onClick={loadAllData} className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center justify-center gap-1 text-sm py-1.5 px-3">
-            <FiRefreshCw className="w-3 h-3" /> Refresh
+          <button onClick={handleRefresh} disabled={refreshing} className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center justify-center gap-1 text-sm py-1.5 px-3 disabled:opacity-50">
+            <FiRefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} /> {refreshing ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
       </div>
