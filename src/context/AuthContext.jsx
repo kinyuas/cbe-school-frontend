@@ -7,7 +7,6 @@ import React, {
   useRef,
   useCallback,
 } from 'react';
-import { useNavigate } from 'react-router-dom'; // 🆕 Import useNavigate
 import api from '../services/api';
 import toast from 'react-hot-toast';
 import usePushNotifications from '../hooks/usePushNotifications';
@@ -168,19 +167,11 @@ export const AuthProvider = ({ children }) => {
   const [tempLoginData, setTempLoginData] = useState(null);
 
   const deviceInfo = useDeviceDetection();
-  
-  // 🆕 Initialize React Router's navigate hook for instant routing
-  const navigate = useNavigate(); 
 
-  // 🆕 Use navigate instead of window.location.href for instant routing
   usePushNotifications({
     user,
     onNavigate: (link) => {
-      try { 
-        navigate(link); 
-      } catch (_) { 
-        window.location.href = link; 
-      }
+      try { window.location.href = link; } catch (_) {}
     },
   });
 

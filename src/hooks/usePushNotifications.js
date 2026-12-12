@@ -10,7 +10,7 @@ export default function usePushNotifications({ user = null, onNavigate = null } 
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
-    if (!user) return; // Only run if logged in (works for teacher, parent, pupil)
+    if (!user) return; 
 
     let cancelled = false;
     let listeners = [];
@@ -33,7 +33,7 @@ export default function usePushNotifications({ user = null, onNavigate = null } 
             id: 'cbe_default',
             name: 'CBE Notifications',
             description: 'Alerts for messages, exams, events, marks and fees',
-            importance: 5,
+            importance: 5, 
             visibility: 1,
             sound: 'default',
             vibration: true,
@@ -69,6 +69,7 @@ export default function usePushNotifications({ user = null, onNavigate = null } 
 
     const onPushReceived = async (notification) => {
       console.log('🔔 Push received (foreground):', notification);
+      
       // 🆕 WhatsApp-style Foreground Pop-up
       try {
         await LocalNotifications.schedule({

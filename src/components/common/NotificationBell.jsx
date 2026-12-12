@@ -21,6 +21,11 @@ const NotificationBell = () => {
   const navigate = useNavigate();
   const { unread, items, loading, fetchList, markRead, markAllRead } = useNotifications();
 
+  // 🆕 Fetch list immediately when the component mounts, then when opened
+  useEffect(() => {
+    fetchList(30);
+  }, [fetchList]);
+
   useEffect(() => {
     if (open) fetchList(30);
   }, [open, fetchList]);
@@ -33,11 +38,10 @@ const NotificationBell = () => {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  // 🔑 Order matters: close synchronously → optimistic mark-read → navigate
   const goTo = (n) => {
-    setOpen(false);                     // close immediately — always
-    if (!n.read) markRead(n._id);        // fire-and-forget
-    if (n.link) navigate(n.link);        // navigate last
+    setOpen(false);                     
+    if (!n.read) markRead(n._id);        
+    if (n.link) navigate(n.link);        
   };
 
   return (
