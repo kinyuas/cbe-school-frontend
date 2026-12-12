@@ -445,9 +445,6 @@ const PortalBlock = ({ view }) => (
   </>
 );
 
-// ============================================================
-// MENU BUTTON HAND-OVER (Simplified)
-// ============================================================
 const Header = ({ title, subtitle, isMobile, onMenuToggle }) => {
   const { user } = useAuth();
   const isOnline = useOnlineStatus();
@@ -579,7 +576,9 @@ const Header = ({ title, subtitle, isMobile, onMenuToggle }) => {
 
         {/* Right side: Notifications + Profile */}
         <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0 mt-0.5">
-          {showBell && <NotificationBell />}
+          {/* 🆕 We pass a key to force the bell to re-initialize if the user changes */}
+          {showBell && <NotificationBell key={user?.id || user?._id} />}
+          
           {!isMobile && showProfile && (
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-full bg-gradient-to-r from-green-500 to-blue-500 flex items-center justify-center shadow-md">
